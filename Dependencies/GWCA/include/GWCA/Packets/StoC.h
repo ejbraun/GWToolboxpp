@@ -766,7 +766,13 @@ namespace GW {
                 uint32_t district;
                 uint32_t language;
                 uint32_t is_observer;
+#ifdef GWCA_NATIVE
+                uint32_t h001c; // A nonzero value sets CharContext::player_flags bit 0x20.
+#endif
             };
+#ifdef GWCA_NATIVE
+            static_assert(sizeof(InstanceLoadInfo) == 0x20);
+#endif
             template<> constexpr uint32_t Packet<InstanceLoadInfo>::STATIC_HEADER = GAME_SMSG_INSTANCE_LOAD_INFO;
 
             struct CreateMissionProgress : Packet<CreateMissionProgress> {

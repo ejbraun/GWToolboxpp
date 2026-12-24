@@ -217,23 +217,31 @@ set_source_files_properties(
     "${CMAKE_CURRENT_SOURCE_DIR}/Utils/GwDat/AtexDecompress.cpp"
     PROPERTIES COMPILE_FLAGS "/W0")
 
-# Re-embed the current Dependencies/GWCA/bin/gwca.dll on every build
-set(GWCA_EMBED_DLL "${CMAKE_SOURCE_DIR}/Dependencies/GWCA/bin/gwca.dll")
-set(GWCA_EMBED_STAMP "${CMAKE_CURRENT_BINARY_DIR}/gwca_embed_stamp.h")
-if(NOT EXISTS "${GWCA_EMBED_STAMP}")
-    file(WRITE "${GWCA_EMBED_STAMP}" "#define GWCA_EMBED_HASH \"\"\n")
+if(GWTOOLBOX_NATIVE_GWCA)
+    target_link_libraries(GWToolboxdll PRIVATE gwca_native)
+else()
+    target_compile_definitions(GWToolboxdll PRIVATE GWCA_IMPORT)
+    target_link_options(GWToolboxdll PRIVATE "/DELAYLOAD:gwca.dll")
+    target_link_libraries(GWToolboxdll PRIVATE delayimp) # for delay loading gwca
+
+    # Re-embed the current Dependencies/GWCA/bin/gwca.dll on every build
+    set(GWCA_EMBED_DLL "${CMAKE_SOURCE_DIR}/Dependencies/GWCA/bin/gwca.dll")
+    set(GWCA_EMBED_STAMP "${CMAKE_CURRENT_BINARY_DIR}/gwca_embed_stamp.h")
+    if(NOT EXISTS "${GWCA_EMBED_STAMP}")
+        file(WRITE "${GWCA_EMBED_STAMP}" "#define GWCA_EMBED_HASH \"\"\n")
+    endif()
+    add_custom_target(gwca_embed_stamp ALL
+        COMMAND "${CMAKE_COMMAND}"
+                -D "GWCA_EMBED_DLL=${GWCA_EMBED_DLL}"
+                -D "GWCA_EMBED_STAMP=${GWCA_EMBED_STAMP}"
+                -P "${CMAKE_SOURCE_DIR}/cmake/embed_gwca_stamp.cmake"
+        BYPRODUCTS "${GWCA_EMBED_STAMP}"
+        COMMENT "Checking embedded gwca.dll is current"
+        VERBATIM)
+    add_dependencies(GWToolboxdll gwca_embed_stamp)
+    set_source_files_properties("${CMAKE_CURRENT_SOURCE_DIR}/GWToolbox.rc"
+        PROPERTIES OBJECT_DEPENDS "${GWCA_EMBED_DLL};${GWCA_EMBED_STAMP}")
 endif()
-add_custom_target(gwca_embed_stamp ALL
-    COMMAND "${CMAKE_COMMAND}"
-            -D "GWCA_EMBED_DLL=${GWCA_EMBED_DLL}"
-            -D "GWCA_EMBED_STAMP=${GWCA_EMBED_STAMP}"
-            -P "${CMAKE_SOURCE_DIR}/cmake/embed_gwca_stamp.cmake"
-    BYPRODUCTS "${GWCA_EMBED_STAMP}"
-    COMMENT "Checking embedded gwca.dll is current"
-    VERBATIM)
-add_dependencies(GWToolboxdll gwca_embed_stamp)
-set_source_files_properties("${CMAKE_CURRENT_SOURCE_DIR}/GWToolbox.rc"
-    PROPERTIES OBJECT_DEPENDS "${GWCA_EMBED_DLL};${GWCA_EMBED_STAMP}")
 
 # auto-generated files - export header & pch 
 include(GenerateExportHeader)
@@ -246,10 +254,7 @@ source_group(Generated FILES ${CMAKE_CURRENT_BINARY_DIR}/gwtoolboxdll_export.h)
 target_precompile_headers(GWToolboxdll PRIVATE "stdafx.h")
 source_group(Generated REGULAR_EXPRESSION cmake_pch)
 
-target_compile_definitions(GWToolboxdll PRIVATE
-    "_USRDLL"
-    "GWCA_IMPORT"
-    )
+target_compile_definitions(GWToolboxdll PRIVATE "_USRDLL")
       
 target_compile_options(GWToolboxdll PRIVATE /Gy /utf-8)
 target_compile_options(GWToolboxdll PRIVATE $<$<CONFIG:RelWithDebInfo>:/Zi>)
@@ -274,7 +279,6 @@ target_link_options(GWToolboxdll PRIVATE
     $<$<CONFIG:RelWithDebInfo>:/OPT:NOICF>
     $<$<CONFIG:Debug>:/NODEFAULTLIB:LIBCMT>
     /IGNORE:4099 # pdb not found for github action
-    "/DELAYLOAD:gwca.dll"
     )
 
 target_include_directories(GWToolboxdll PRIVATE
@@ -314,7 +318,6 @@ target_link_libraries(GWToolboxdll PRIVATE
     # libs:
     Dbghelp.lib # for MiniDump
     bcrypt.lib  # for SHA256 (Resources.cpp)
-	delayimp # for delay loading gwca
     )
 
 file(GLOB FXC_PATHS "C:/Program Files (x86)/Windows Kits/10/bin/*/x86")

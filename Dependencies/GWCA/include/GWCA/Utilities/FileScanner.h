@@ -15,6 +15,8 @@ public:
     FileScanner& operator=(const FileScanner& other) noexcept;
     ~FileScanner();
 
+    uintptr_t GetImageBase() const { return ImageBase; }
+
     void GetSectionAddressRange(GW::ScannerSection section, uintptr_t* start, uintptr_t* end) const;
     uintptr_t FindAssertion(const char* assertion_file, const char* assertion_msg, uint32_t line_number, int offset);
     uintptr_t FindInRange(const char* pattern, const char* mask, int offset, uint32_t start, uint32_t end);

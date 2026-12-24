@@ -68,7 +68,9 @@
 extern IMGUI_IMPL_API LRESULT ImGui_ImplWin32_WndProcHandler(HWND hWnd, UINT msg, WPARAM wParam, LPARAM lParam);
 
 namespace {
+#ifndef GWCA_NATIVE
     HMODULE gwcamodule = nullptr;
+#endif
     HMODULE dllmodule = nullptr;
     WNDPROC OldWndProc = nullptr;
     HWND gw_window_handle = nullptr;
@@ -342,6 +344,7 @@ namespace {
         });
     }
 
+#ifndef GWCA_NATIVE
     // Lowercase hex sha256 of a byte buffer; empty on failure.
     std::string Sha256Hex(const void* data, const size_t size)
     {
@@ -580,6 +583,8 @@ namespace {
         ASSERT(!gwcamodule || FreeLibrary(gwcamodule));
         return true;
     }
+
+#endif
 
     bool CanRenderToolbox()
     {
@@ -875,6 +880,7 @@ namespace {
         return true;
     }
 
+#ifndef GWCA_NATIVE
     FARPROC WINAPI CustomDliHook(const unsigned dliNotify, PDelayLoadInfo pdli)
     {
         switch (dliNotify) {
@@ -894,10 +900,13 @@ namespace {
         }
         return nullptr;
     }
+#endif
 } // namespace
 
+#ifndef GWCA_NATIVE
 extern const PfnDliHook __pfnDliFailureHook2 = CustomDliHook;
 extern const PfnDliHook __pfnDliNotifyHook2 = CustomDliHook;
+#endif
 
 const std::vector<ToolboxModule*>& GWToolbox::GetAllModules()
 {
@@ -987,7 +996,9 @@ DWORD __stdcall GWToolbox::MainLoop(LPVOID module) noexcept
 
         Sleep(160);
 
+#ifndef GWCA_NATIVE
         UnloadGWCADll();
+#endif
     } __except (EXCEPT_EXPRESSION_ENTRY) {
         Log::Log("SafeThreadEntry __except body\n");
     }
@@ -1005,12 +1016,18 @@ void GWToolbox::Initialize(LPVOID module)
 
     Log::InitializeLog();
 
+#ifndef GWCA_NATIVE
     // @Cleanup: atm its just an ASSERT - this could be a valid issue where the user can't write gwca.dll to disk, so need to handle it better later.
     ASSERT(LoadGWCADll(dllmodule));
+#endif
 
     Log::InitializeGWCALog();
     GW::RegisterPanicHandler(CrashHandler::GWCAPanicHandler, nullptr);
-    GW::Initialize();
+    if (!GW::Initialize()) {
+        Log::Log("GWCA initialization failed. Toolbox will unload.");
+        gwtoolbox_state = GWToolboxState::Terminated;
+        return;
+    }
     Log::InitializeChat();
 
     HookUiRoot();

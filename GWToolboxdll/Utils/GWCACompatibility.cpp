@@ -13,6 +13,13 @@
 #include <Logger.h>
 #include <Utils/GWCACompatibility.h>
 
+#ifdef GWCA_NATIVE
+uint32_t& GWCACompatibility::PlayerFlags(GW::CharContext& context) { return context.player_flags; }
+const wchar_t* GWCACompatibility::PlayerEmail(const GW::CharContext& context) { return context.player_email; }
+uint32_t GWCACompatibility::NativePacketHeader(const uint32_t header) { return header; }
+uint32_t GWCACompatibility::LegacyPacketCount(const uint32_t count) { return count; }
+GW::UI::UIMessage GWCACompatibility::NativeUIMessage(const GW::UI::UIMessage message) { return message; }
+#else
 namespace {
     constexpr auto inserted_header = 0x194u;
     constexpr auto legacy_header_count = 0x1e7u;
@@ -273,3 +280,4 @@ GW::UI::UIMessage GWCACompatibility::NativeUIMessage(const GW::UI::UIMessage mes
     if (!active || value < 0x10000113 || value > 0x100001d0) return message;
     return static_cast<GW::UI::UIMessage>(value + 1 + (value >= 0x10000147) + (value >= 0x1000017f));
 }
+#endif

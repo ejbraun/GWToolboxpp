@@ -182,39 +182,46 @@
 #define GAME_SMSG_INSTANCE_COUNTDOWN                (0x0180) // 384
 #define GAME_SMSG_INSTANCE_LOAD_FINISH              (0x018E) // 398
 #define GAME_SMSG_JUMBO_MESSAGE                     (0x0190) // 400
-#define GAME_SMSG_INSTANCE_LOAD_SPAWN_POINT         (0x0195) // 405
-#define GAME_SMSG_INSTANCE_LOAD_INFO                (0x0199) // 409
-#define GAME_SMSG_CREATE_MISSION_PROGRESS           (0x01A0) // 416
-#define GAME_SMSG_UPDATE_MISSION_PROGRESS           (0x01A2) // 418
-#define GAME_SMSG_TRANSFER_GAME_SERVER_INFO         (0x01A5) // 421
-#define GAME_SMSG_READY_FOR_MAP_SPAWN               (0x01AB) // 427
-#define GAME_SMSG_DOA_COMPLETE_ZONE                 (0x01AF) // 431
-#define GAME_SMSG_INSTANCE_TRAVEL_TIMER             (0x01BB) // 443
-#define GAME_SMSG_INSTANCE_CANT_ENTER               (0x01BC) // 444
-#define GAME_SMSG_PARTY_SET_DIFFICULTY              (0x01BE) // 446
-#define GAME_SMSG_PARTY_HENCHMAN_ADD                (0x01BF) // 447
-#define GAME_SMSG_PARTY_HENCHMAN_REMOVE             (0x01C0) // 448
-#define GAME_SMSG_PARTY_HERO_ADD                    (0x01C2) // 450
-#define GAME_SMSG_PARTY_HERO_REMOVE                 (0x01C3) // 451
-#define GAME_SMSG_PARTY_INVITE_ADD                  (0x01C4) // 452
-#define GAME_SMSG_PARTY_JOIN_REQUEST                (0x01C5) // 453
-#define GAME_SMSG_PARTY_INVITE_CANCEL               (0x01C6) // 454
-#define GAME_SMSG_PARTY_REQUEST_CANCEL              (0x01C7) // 455
-#define GAME_SMSG_PARTY_REQUEST_RESPONSE            (0x01C8) // 456
-#define GAME_SMSG_PARTY_INVITE_RESPONSE             (0x01C9) // 457
-#define GAME_SMSG_PARTY_YOU_ARE_LEADER              (0x01CA) // 458
-#define GAME_SMSG_PARTY_PLAYER_ADD                  (0x01CB) // 459
-#define GAME_SMSG_PARTY_PLAYER_REMOVE               (0x01D0) // 464
-#define GAME_SMSG_PARTY_PLAYER_READY                (0x01D1) // 465
-#define GAME_SMSG_PARTY_CREATE                      (0x01D2) // 466
-#define GAME_SMSG_PARTY_MEMBER_STREAM_END           (0x01D3) // 467
-#define GAME_SMSG_PARTY_DEFEATED                    (0x01D8) // 472
-#define GAME_SMSG_PARTY_LOCK                        (0x01D9) // 473
+
+// The native table gained a descriptor at 0x194. The comments retain the DLL indices.
+#ifdef GWCA_NATIVE
+#define GWCA_SMSG_SHIFT 1
+#else
+#define GWCA_SMSG_SHIFT 0
+#endif
+#define GAME_SMSG_INSTANCE_LOAD_SPAWN_POINT         (0x0195 + GWCA_SMSG_SHIFT) // 405
+#define GAME_SMSG_INSTANCE_LOAD_INFO                (0x0199 + GWCA_SMSG_SHIFT) // 409
+#define GAME_SMSG_CREATE_MISSION_PROGRESS           (0x01A0 + GWCA_SMSG_SHIFT) // 416
+#define GAME_SMSG_UPDATE_MISSION_PROGRESS           (0x01A2 + GWCA_SMSG_SHIFT) // 418
+#define GAME_SMSG_TRANSFER_GAME_SERVER_INFO         (0x01A5 + GWCA_SMSG_SHIFT) // 421
+#define GAME_SMSG_READY_FOR_MAP_SPAWN               (0x01AB + GWCA_SMSG_SHIFT) // 427
+#define GAME_SMSG_DOA_COMPLETE_ZONE                 (0x01AF + GWCA_SMSG_SHIFT) // 431
+#define GAME_SMSG_INSTANCE_TRAVEL_TIMER             (0x01BB + GWCA_SMSG_SHIFT) // 443
+#define GAME_SMSG_INSTANCE_CANT_ENTER               (0x01BC + GWCA_SMSG_SHIFT) // 444
+#define GAME_SMSG_PARTY_SET_DIFFICULTY              (0x01BE + GWCA_SMSG_SHIFT) // 446
+#define GAME_SMSG_PARTY_HENCHMAN_ADD                (0x01BF + GWCA_SMSG_SHIFT) // 447
+#define GAME_SMSG_PARTY_HENCHMAN_REMOVE             (0x01C0 + GWCA_SMSG_SHIFT) // 448
+#define GAME_SMSG_PARTY_HERO_ADD                    (0x01C2 + GWCA_SMSG_SHIFT) // 450
+#define GAME_SMSG_PARTY_HERO_REMOVE                 (0x01C3 + GWCA_SMSG_SHIFT) // 451
+#define GAME_SMSG_PARTY_INVITE_ADD                  (0x01C4 + GWCA_SMSG_SHIFT) // 452
+#define GAME_SMSG_PARTY_JOIN_REQUEST                (0x01C5 + GWCA_SMSG_SHIFT) // 453
+#define GAME_SMSG_PARTY_INVITE_CANCEL               (0x01C6 + GWCA_SMSG_SHIFT) // 454
+#define GAME_SMSG_PARTY_REQUEST_CANCEL              (0x01C7 + GWCA_SMSG_SHIFT) // 455
+#define GAME_SMSG_PARTY_REQUEST_RESPONSE            (0x01C8 + GWCA_SMSG_SHIFT) // 456
+#define GAME_SMSG_PARTY_INVITE_RESPONSE             (0x01C9 + GWCA_SMSG_SHIFT) // 457
+#define GAME_SMSG_PARTY_YOU_ARE_LEADER              (0x01CA + GWCA_SMSG_SHIFT) // 458
+#define GAME_SMSG_PARTY_PLAYER_ADD                  (0x01CB + GWCA_SMSG_SHIFT) // 459
+#define GAME_SMSG_PARTY_PLAYER_REMOVE               (0x01D0 + GWCA_SMSG_SHIFT) // 464
+#define GAME_SMSG_PARTY_PLAYER_READY                (0x01D1 + GWCA_SMSG_SHIFT) // 465
+#define GAME_SMSG_PARTY_CREATE                      (0x01D2 + GWCA_SMSG_SHIFT) // 466
+#define GAME_SMSG_PARTY_MEMBER_STREAM_END           (0x01D3 + GWCA_SMSG_SHIFT) // 467
+#define GAME_SMSG_PARTY_DEFEATED                    (0x01D8 + GWCA_SMSG_SHIFT) // 472
+#define GAME_SMSG_PARTY_LOCK                        (0x01D9 + GWCA_SMSG_SHIFT) // 473
 // 474 happend when you start & stop group teleportation)
-#define GAME_SMSG_PARTY_SEARCH_REQUEST_JOIN         (0x01DB) // 475
-#define GAME_SMSG_PARTY_SEARCH_REQUEST_DONE         (0x01DC) // 476
-#define GAME_SMSG_PARTY_SEARCH_ADVERTISEMENT        (0x01DD) // 477
-#define GAME_SMSG_PARTY_SEARCH_SEEK                 (0x01DE) // 478
-#define GAME_SMSG_PARTY_SEARCH_REMOVE               (0x01DF) // 479
-#define GAME_SMSG_PARTY_SEARCH_SIZE                 (0x01E0) // 480
-#define GAME_SMSG_PARTY_SEARCH_TYPE                 (0x01E1) // 481
+#define GAME_SMSG_PARTY_SEARCH_REQUEST_JOIN         (0x01DB + GWCA_SMSG_SHIFT) // 475
+#define GAME_SMSG_PARTY_SEARCH_REQUEST_DONE         (0x01DC + GWCA_SMSG_SHIFT) // 476
+#define GAME_SMSG_PARTY_SEARCH_ADVERTISEMENT        (0x01DD + GWCA_SMSG_SHIFT) // 477
+#define GAME_SMSG_PARTY_SEARCH_SEEK                 (0x01DE + GWCA_SMSG_SHIFT) // 478
+#define GAME_SMSG_PARTY_SEARCH_REMOVE               (0x01DF + GWCA_SMSG_SHIFT) // 479
+#define GAME_SMSG_PARTY_SEARCH_SIZE                 (0x01E0 + GWCA_SMSG_SHIFT) // 480
+#define GAME_SMSG_PARTY_SEARCH_TYPE                 (0x01E1 + GWCA_SMSG_SHIFT) // 481

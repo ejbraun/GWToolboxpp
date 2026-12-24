@@ -23,7 +23,7 @@ namespace GW {
         // possibly more
     };
 
-    struct CharContext { // total: 0x434
+    struct CharContext { // 0x440 in GWCA 4.8.5.0, 0x450 after the September client update
         /* +h0000 */ Array<void*> h0000;
         /* +h0010 */ uint32_t h0010;
         /* +h0014 */ Array<void*> h0014;
@@ -43,6 +43,22 @@ namespace GW {
         /* +h01A0 */ uint8_t host[0x18];
         /* +h01B8 */ uint32_t token2; // player id
         /* +h01BC */ uint32_t h01BC[27];
+#ifdef GWCA_NATIVE
+        /* +h0228 */ uint32_t h0228;
+        /* +h022C */ uint32_t district_number;
+        /* +h0230 */ GW::Constants::Language language;
+        /* +h0234 */ GW::Constants::MapID observe_map_id;
+        /* +h0238 */ GW::Constants::MapID current_map_id;
+        /* +h023C */ Constants::InstanceType observe_map_type;
+        /* +h0240 */ Constants::InstanceType current_map_type;
+        /* +h0244 */ uint32_t h0244[5];
+        /* +h0258 */ Array<ObserverMatch*> observer_matches;
+        /* +h0268 */ uint32_t h0268[17];
+        /* +h02AC */ uint32_t player_flags;
+        /* +h02B0 */ uint32_t player_number;
+        /* +h02B4 */ uint32_t h02B4[71];
+        /* +h03D0 */ wchar_t player_email[0x40];
+#else
         /* +h0228 */ uint32_t district_number;
         /* +h022C */ GW::Constants::Language language;
         /* +h0230 */ GW::Constants::MapID observe_map_id;
@@ -58,6 +74,16 @@ namespace GW {
         /* +h0350 */ ProgressBarContext* progress_bar; // seems to never be nullptr
         /* +h0354 */ uint32_t h0354[27];
         /* +h03C0 */ wchar_t player_email[0x40];
+#endif
     };
+#ifdef GWCA_NATIVE
+    static_assert(sizeof(CharContext) == 0x450);
+    static_assert(offsetof(CharContext, district_number) == 0x22c);
+    static_assert(offsetof(CharContext, current_map_type) == 0x240);
+    static_assert(offsetof(CharContext, player_flags) == 0x2ac);
+    static_assert(offsetof(CharContext, player_number) == 0x2b0);
+    static_assert(offsetof(CharContext, player_email) == 0x3d0);
+#else
     static_assert(sizeof(CharContext) == 0x440, "struct CharContext has incorrect size");
+#endif
 }

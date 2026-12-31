@@ -156,7 +156,7 @@ namespace {
         std::vector<std::string> enabled;
         if (!bundle.LoadFile(plugins / L"DBBox.json")) return false;
         bundle.Get("DBBox", "enabled_features", enabled);
-        for (const auto id : {"Dialogs", "SkinChanger", "AgentPopTimer", "DeathPenaltyTimer", "HeartbeatPlugin"}) {
+        for (const auto id : {"Dialogs", "SkinChanger", "LootNotifier", "AgentPopTimer", "DeathPenaltyTimer", "HeartbeatPlugin"}) {
             extended.Set(id, "_initially_enabled", std::ranges::contains(enabled, id));
         }
         if (!extended.Has("SCTools", "enabled_features")) {

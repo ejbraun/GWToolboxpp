@@ -45,9 +45,15 @@ namespace {
 
     std::optional<CardKey> selected_card;
 
-    std::vector<ActiveCard> ValidCards(const std::vector<const PlaybookFile::Entry*>& applicable, const GW::GamePos& position)
+    const std::vector<ActiveCard>& ValidCards(const std::vector<const PlaybookFile::Entry*>& applicable, const GW::GamePos& position, const uint64_t generation)
     {
-        std::vector<ActiveCard> valid;
+        static std::vector<ActiveCard> valid;
+        static uint64_t previous_generation = 0;
+        static GW::Vec2f previous_position{};
+        if (generation == previous_generation && position.x == previous_position.x && position.y == previous_position.y) return valid;
+        previous_generation = generation;
+        previous_position = {position.x, position.y};
+        valid.clear();
         for (const auto* entry : applicable) {
             const auto& cards = entry->playbook.cards;
             for (size_t i = 0; i < cards.size(); i++) {
@@ -64,8 +70,9 @@ namespace {
 
     size_t SelectedPosition(const std::vector<ActiveCard>& valid)
     {
+        if (!selected_card) return 0;
         for (size_t i = 0; i < valid.size(); i++) {
-            if (selected_card && KeyOf(valid[i]) == *selected_card) return i;
+            if (valid[i].index == selected_card->second && valid[i].entry->file_name == selected_card->first) return i;
         }
         return 0;
     }
@@ -184,13 +191,13 @@ void PlaybookWidget::Draw(IDirect3DDevice9*)
 {
     if (!visible) return;
 
-    const auto* self = GW::Agents::GetControlledCharacter();
-    if (!self) return;
-
-    const auto applicable = PlaybooksWindow::Instance().GetApplicablePlaybooks();
+    uint64_t generation;
+    const auto& applicable = PlaybooksWindow::Instance().GetApplicablePlaybooks(generation);
     if (applicable.empty() && !settings.show_when_no_playbook) return;
 
-    const auto valid = ValidCards(applicable, self->pos);
+    const auto* self = GW::Agents::GetControlledCharacter();
+    if (!self) return;
+    const auto& valid = ValidCards(applicable, self->pos, generation);
     const bool show_cycle = valid.size() > 1;
     const bool show_buttons = show_cycle || settings.show_playbooks_button;
 

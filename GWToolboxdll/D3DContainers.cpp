@@ -423,8 +423,31 @@ D3DStateGuard::~D3DStateGuard()
     if (stream0) stream0->Release();
 }
 
+bool D3DWriteThickLine(D3DVertex* out, const D3DVertex& a, const D3DVertex& b, const float thickness)
+{
+    const auto dx = b.x - a.x;
+    const auto dy = b.y - a.y;
+    const auto length = std::hypot(dx, dy);
+    if (length <= 0.f) return false;
+    const auto half = thickness * 0.5f;
+    const auto ox = -dy / length * half;
+    const auto oy = dx / length * half;
+    out[0] = {a.x + ox, a.y + oy, a.color};
+    out[1] = {a.x - ox, a.y - oy, a.color};
+    out[2] = {b.x - ox, b.y - oy, b.color};
+    out[3] = out[0];
+    out[4] = out[2];
+    out[5] = {b.x + ox, b.y + oy, b.color};
+    return true;
+}
+
 std::vector<D3DVertex> D3DThickPolyline(const std::vector<D3DVertex>& centre, const float thickness)
 {
+    if (centre.size() == 2) {
+        std::vector<D3DVertex> line(6);
+        if (!D3DWriteThickLine(line.data(), centre[0], centre[1], thickness)) line.clear();
+        return line;
+    }
     std::vector<D3DVertex> pts;
     for (const auto& v : centre) {
         if (!pts.empty() && pts.back().x == v.x && pts.back().y == v.y) continue;

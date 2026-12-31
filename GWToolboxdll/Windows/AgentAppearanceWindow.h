@@ -77,6 +77,7 @@ public:
     struct CircleStyle {
         bool filled = true;
         float line_thickness = 5.f;
+        bool operator==(const CircleStyle&) const = default;
     };
 
     struct MarkerAppearance {
@@ -148,6 +149,7 @@ public:
         bool stop_processing_rules = false;
         bool selectable = true;
         int layer = 0;
+        bool operator==(const RuleSettings&) const = default;
     };
 
     class CustomAgent : public RuleSettings {

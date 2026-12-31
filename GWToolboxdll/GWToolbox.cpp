@@ -86,6 +86,7 @@ namespace {
     bool settings_file_load_valid = true;
     bool settings_doc_load_valid = true;
     bool extended_settings_valid = true;
+    bool shutdown_settings_saved = false;
 
     bool must_self_destruct = false; // is true when toolbox should quit
     GW::HookEntry Update_Entry;
@@ -168,7 +169,7 @@ namespace {
             error = config_lock.Error();
             return false;
         }
-        if (!FilePersistence::AtomicWrite(Resources::GetSettingFile(L"interface.ini"), std::string_view(settings, settings_size), error)) {
+        if (!FilePersistence::WriteIfChanged(Resources::GetSettingFile(L"interface.ini"), std::string_view(settings, settings_size), error)) {
             return false;
         }
         ImGui::GetIO().WantSaveIniSettings = false;
@@ -612,7 +613,8 @@ namespace {
             if (enable) {
                 return true;
             }
-            m.SaveSettings(*GWToolbox::GetSettingsDoc());
+            if (gwtoolbox_state != GWToolboxState::Terminating || !shutdown_settings_saved)
+                m.SaveSettings(*GWToolbox::GetSettingsDoc());
             modules_terminating.push_back(&m);
             m.SignalTerminate();
             vec.erase(found);
@@ -1064,9 +1066,10 @@ std::filesystem::path GWToolbox::LoadSettings()
         Log::Warning("Unable to load Toolbox settings: %s", config_lock.Error().c_str());
         return {};
     }
+    const ExtendedSettings::Batch batch(ExtendedSettings::Batch::Mode::Load);
     const auto ini = OpenSettingsFile(true);
     const auto doc = GetSettingsDoc(true);
-    if (!settings_file_load_valid || !settings_doc_load_valid) {
+    if (!settings_file_load_valid || !settings_doc_load_valid || !extended_settings_valid) {
         Log::Warning("Toolbox settings were not changed because the current profile could not be read safely");
         return {};
     }
@@ -1219,6 +1222,7 @@ std::filesystem::path GWToolbox::SaveSettings()
         Log::Error("Settings were not saved. Fix the extended settings error and reload the profile first.");
         return {};
     }
+    ExtendedSettings::Batch batch(ExtendedSettings::Batch::Mode::Save);
     OpenSettingsFile();
     const auto doc = GetSettingsDoc(true);
     if (!settings_file_load_valid || !settings_doc_load_valid || !extended_settings_valid) {
@@ -1232,7 +1236,7 @@ std::filesystem::path GWToolbox::SaveSettings()
         if (IsModuleEnabled(m)) m->SaveSettings(*doc);
     }
     GlobalSettings::StripProfilePayloads(*doc);
-    const auto extended_saved = ExtendedSettings::SaveProfile(*doc);
+    const auto extended_saved = ExtendedSettings::SaveProfile(*doc) && batch.Commit();
     auto shared = *doc;
     ExtendedSettings::StripProfile(shared);
     const auto settings_saved = extended_saved && shared.SaveFolder();
@@ -1558,6 +1562,7 @@ void GWToolbox::UpdateInitialising(float)
 
     // if the file does not exist we'll load module settings once downloaded, but we need the file open
     // in order to read defaults
+    const ExtendedSettings::Batch batch(ExtendedSettings::Batch::Mode::Load);
     const auto ini = OpenSettingsFile();
     GetSettingsDoc();
     if (!settings_file_load_valid || !settings_doc_load_valid) {
@@ -1565,6 +1570,8 @@ void GWToolbox::UpdateInitialising(float)
         return;
     }
 
+    // Nested module loads must keep the same INI and extended snapshot, even for a mapped startup profile.
+    settings_folder_changed = false;
     Log::Log("Creating Modules\n");
     ToggleModule(CrashHandler::Instance());
     ToggleModule(GWRL::Instance());
@@ -1641,7 +1648,7 @@ void GWToolbox::DrawTerminating(IDirect3DDevice9*)
 {
     ASSERT(gwtoolbox_state == GWToolboxState::DrawTerminating);
     // Save settings on the draw loop otherwise theme won't be saved
-    SaveSettings();
+    shutdown_settings_saved = !SaveSettings().empty();
     ASSERT(DetachImgui());
     gwtoolbox_state = GWToolboxState::Terminating;
 }

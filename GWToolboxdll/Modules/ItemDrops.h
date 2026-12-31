@@ -5,6 +5,7 @@
 #include <filesystem>
 #include <set>
 #include <unordered_map>
+#include <vector>
 
 #include <ToolboxModule.h>
 #include "InventoryManager.h"
@@ -17,8 +18,8 @@ public:
     // drives both the persistent running tallies here and the on-disk drill-down filter there.
     enum class GroupMode { None, ItemName, Map, Rarity, Type, Weapon };
 
-    // Running per-group totals kept for the whole session (bounded by distinct keys seen, not by
-    // drop count) so headline/group totals stay accurate even after drop_history is trimmed.
+    // Running per-group totals stay accurate after drop_history is trimmed. Keep just the CSV
+    // row numbers for drill-down, so each group needs four bytes per drop on x86 plus capacity.
     // min_damage/max_damage/requirements only have meaning for the Weapon grouping, but are cheap
     // enough to maintain for every key regardless, so the weapon table's summary row (including when
     // collapsed) never needs a disk read - only its per-item drill-down does.
@@ -29,6 +30,7 @@ public:
         uint16_t min_damage = UINT16_MAX;
         uint16_t max_damage = 0;
         std::set<std::string> requirements;
+        std::vector<size_t> csv_rows;
     };
 
     // The Weapon grouping's key isn't a single game identifier - it's (ItemType, DamageType) - so it
@@ -136,6 +138,14 @@ public:
     const std::unordered_map<WeaponKey, DropTally, WeaponKeyHash>& GetTallyByWeapon() const;
     static bool IsWeaponType(GW::Constants::ItemType type);
     static std::string WeaponCategoryName(GW::Constants::ItemType type, GW::Constants::DamageType damage_type);
+    struct CsvStats {
+        uint64_t session = 0;
+        uint64_t write_jobs = 0;
+        uint64_t write_failures = 0;
+        size_t committed_rows = 0;
+    };
+    CsvStats GetCsvStats() const;
+    // Empty until the worker has finished the writes included in the tallies.
     std::filesystem::path GetSessionCsvPath() const;
     void ClearDropHistory();
     bool IsTrackingEnabled() const;

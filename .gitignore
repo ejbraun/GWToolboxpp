@@ -78,7 +78,8 @@ GWToolbox.aps
 .aider*
 
 /build-gwrl-tests/
-/tests/
+/tests/*
+!/tests/sctools/
 /research/
 /tools/gw-update/tests/
 /test_2_0/
@@ -88,3 +89,8 @@ GWToolbox.aps
 /test_2_4/
 /test_2_5/
 /test_2_6/
+/test_2_7/
+/test_2_8/
+/test_2_9/
+/test_2_10/
+/test_2_11/

@@ -32,5 +32,5 @@ public:
     void Terminate() override;
     void Draw(IDirect3DDevice9* pDevice) override;
 
-    [[nodiscard]] std::vector<const PlaybookFile::Entry*> GetApplicablePlaybooks() const;
+    [[nodiscard]] const std::vector<const PlaybookFile::Entry*>& GetApplicablePlaybooks(uint64_t& generation) const;
 };

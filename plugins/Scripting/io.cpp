@@ -189,215 +189,87 @@ constexpr char valueToFrequentChar(uint8_t i)
     }
 }
 
-constexpr std::vector<bool> makeBitSequence(uint8_t i, int8_t length)
-{
-    std::vector<bool> result;
-    for (int8_t shift = length - 1; shift >= 0; --shift) {
-        result.push_back((i >> shift) & 0x1);
-    }
-    return result;
-}
-
-constexpr std::vector<bool> huffmanEncode(const std::string& str)
-{
-    std::vector<bool> result;
-    auto append = [&](std::vector<bool>&& v) {
-        result.reserve(result.size() + v.size());
-        for (char c : v)
-            result.push_back(c);
-    };
-    auto encoding = [&](char c) -> std::vector<bool> {
-        switch (c) {
-            case ' ':
-                return {0, 0};
-            case '0':
-                return {0, 1, 0, 0};
-            case '1':
-                return {0, 1, 0, 1};
-            case '2':
-                return {0, 1, 1, 0, 0, 0};
-            case '3':
-                return {0, 1, 1, 0, 0, 1};
-            case '4':
-                return {0, 1, 1, 0, 1, 0};
-            case '5':
-                return {0, 1, 1, 0, 1, 1};
-            case '6':
-                return {0, 1, 1, 1, 0, 0};
-            case '7':
-                return {0, 1, 1, 1, 0, 1};
-            case '8':
-                return {0, 1, 1, 1, 1, 0};
-            case '9':
-                return {0, 1, 1, 1, 1, 1};
-            case 'A':
-                return {1, 0, 0, 0};
-            case 'C':
-                return {1, 0, 0, 1};
-            case '.':
-                return {1, 0, 1, 0};
-            default:
-                return {};
-        }
-    };
-    for (char c : str) {
-        // Most common characters, give a short encoding
-        if (auto e = encoding(c); !e.empty()) {
-            append(std::move(e));
-        }
-        // Reasonably frequent characters should at least not bloat length
-        else if (const auto f = frequentCharValue(c); f < 64) {
-            append({1, 1});
-            append(makeBitSequence(f, 6));
-        }
-        // Write raw bit representation of least common characters
-        else {
-            append({1, 0, 1, 1});
-            append(makeBitSequence(c, 8)); // Raw bits
-        }
-    }
-    return result;
-}
-
-std::string splitIntoReadableChars(std::vector<bool>&& seq)
-{
-    while (seq.size() % 12 != 0) {
-        seq.push_back(false); // Pad with spaces
-    }
-    auto makeInt = [&](bool a, bool b, bool c, bool d, bool e, bool f) -> uint8_t {
-        return (a ? 32 : 0) + (b ? 16 : 0) + (c ? 8 : 0) + (d ? 4 : 0) + (e ? 2 : 0) + (f ? 1 : 0);
-    };
-    auto makeReadableChar = [](uint8_t i) -> char {
-        if (i < 26) return 'a' + i;
-        if (i < 2 * 26) return 'A' + (i - 26);
-        if (i < 2 * 26 + 10) return '0' + (i - 2 * 26);
-        if (i == 62) return '_';
-        if (i == 63) return '#';
-        throw std::runtime_error("invalid value");
-    };
-
-    std::string result;
-    for (auto i = 0u; i < seq.size(); i += 6) {
-        result += makeReadableChar(makeInt(seq[i + 0], seq[i + 1], seq[i + 2], seq[i + 3], seq[i + 4], seq[i + 5]));
-    }
-    return result;
-}
-
 std::optional<std::string> encodeString(const std::string& str)
 {
     try {
-        return splitIntoReadableChars(huffmanEncode(str));
-    } catch (...) {
+        constexpr std::string_view alphabet = "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789_#";
+        std::string result;
+        result.reserve(str.size());
+        uint32_t bits = 0;
+        unsigned available = 0;
+        const auto append = [&](const unsigned value, const unsigned count) {
+            bits = (bits << count) | value;
+            available += count;
+            while (available >= 6) {
+                available -= 6;
+                result += alphabet[(bits >> available) & 63u];
+            }
+        };
+        for (const auto c : str) {
+            // Most common characters, give a short encoding
+            if (c == ' ') append(0, 2);
+            else if (c == '0' || c == '1') append(4 + c - '0', 4);
+            else if ('2' <= c && c <= '9') append(24 + c - '2', 6);
+            else if (c == 'A') append(8, 4);
+            else if (c == 'C') append(9, 4);
+            else if (c == '.') append(10, 4);
+            // Reasonably frequent characters should at least not bloat length
+            else if (const auto f = frequentCharValue(c); f < 64) append(0xc0u | f, 8);
+            // Write raw bit representation of least common characters
+            else append(0xb00u | static_cast<uint8_t>(c), 12); // Raw bits
+        }
+        // Pad with spaces to a multiple of 12 bits as required by the legacy format.
+        if (available) append(0, 6 - available);
+        if (result.size() % 2) result += alphabet[0];
+        return result;
+    }
+    catch (...) {
         return std::nullopt;
     }
-}
-
-std::vector<bool> combineIntoBitSequence(std::string&& str)
-{
-    std::vector<bool> result;
-    result.reserve(6 * str.size());
-
-    auto append = [&](std::vector<bool>&& v) {
-        result.reserve(result.size() + v.size());
-        for (char c : v)
-            result.push_back(c);
-    };
-
-    for (char c : str) {
-        if ('a' <= c && c <= 'z') {
-            append(makeBitSequence(c - 'a', 6));
-        }
-        else if ('A' <= c && c <= 'Z') {
-            append(makeBitSequence(c - 'A' + 26, 6));
-        }
-        else if ('0' <= c && c <= '9') {
-            append(makeBitSequence(c - '0' + 2 * 26, 6));
-        }
-        else if (c == '_') {
-            append(makeBitSequence(62, 6));
-        }
-        else if (c == '#') {
-            append(makeBitSequence(63, 6));
-        }
-        else {
-            throw std::runtime_error("invalid value");
-        }
-    }
-
-    return result;
-}
-
-std::string huffmanDecode(std::vector<bool>&& seq)
-{
-    std::string result = "";
-
-    auto index = 0u;
-    while (index < seq.size()) {
-        if (seq[index] == 0) {
-            if (seq[index + 1] == 0) {
-                result += ' ';
-                index += 2;
-            }
-            else {
-                if (seq[index + 2] == 0) {
-                    if (seq[index + 3] == 0) {
-                        result += '0';
-                        index += 4;
-                    }
-                    else {
-                        result += '1';
-                        index += 4;
-                    }
-                }
-                else {
-                    // Read 3 bit number starting at 2
-                    result += '2' + 4 * seq[index + 3] + 2 * seq[index + 4] + 1 * seq[index + 5];
-                    index += 6;
-                }
-            }
-        }
-        else {
-            if (seq[index + 1] == 0) {
-                if (seq[index + 2] == 0) {
-                    if (seq[index + 3] == 0) {
-                        result += 'A';
-                        index += 4;
-                    }
-                    else {
-                        result += 'C';
-                        index += 4;
-                    }
-                }
-                else {
-                    if (seq[index + 3] == 0) {
-                        result += '.';
-                        index += 4;
-                    }
-                    else {
-                        // Read raw 8 bit character
-                        char raw = 128 * seq[index + 4] + 64 * seq[index + 5] + 32 * seq[index + 6] + 16 * seq[index + 7] + 8 * seq[index + 8] + 4 * seq[index + 9] + 2 * seq[index + 10] + 1 * seq[index + 11];
-                        result += raw;
-                        index += 12;
-                    }
-                }
-            }
-            else {
-                uint8_t value = 32 * seq[index + 2] + 16 * seq[index + 3] + 8 * seq[index + 4] + 4 * seq[index + 5] + 2 * seq[index + 6] + 1 * seq[index + 7];
-                result += valueToFrequentChar(value);
-                index += 8;
-            }
-        }
-    }
-
-    return result;
 }
 
 std::optional<std::string> decodeString(std::string&& str)
 {
     std::erase_if(str, isInvalidDecodedCharacter);
     try {
-        return huffmanDecode(combineIntoBitSequence(std::move(str)));
-    } catch (...) {
+        std::string result;
+        result.reserve(str.size());
+        size_t index = 0;
+        uint32_t bits = 0;
+        unsigned available = 0;
+        const auto read = [&](const unsigned count) -> uint8_t {
+            while (available < count) {
+                if (index == str.size()) throw std::runtime_error("Incomplete SST encoding");
+                const auto c = str[index++];
+                const auto value = 'a' <= c && c <= 'z' ? c - 'a'
+                    : 'A' <= c && c <= 'Z' ? c - 'A' + 26
+                    : '0' <= c && c <= '9' ? c - '0' + 52
+                    : c == '_' ? 62 : 63;
+                bits = (bits << 6) | value;
+                available += 6;
+            }
+            available -= count;
+            return static_cast<uint8_t>((bits >> available) & ((1u << count) - 1));
+        };
+        while (index < str.size() || available) {
+            switch (read(2)) {
+                case 0: result += ' '; break;
+                case 1:
+                    if (!read(1)) result += static_cast<char>('0' + read(1));
+                    else result += static_cast<char>('2' + read(3)); // Read 3 bit number starting at 2
+                    break;
+                case 2: {
+                    const auto code = read(2);
+                    if (code < 3) result += "AC."[code];
+                    else result += static_cast<char>(read(8)); // Read raw 8 bit character
+                    break;
+                }
+                case 3: result += valueToFrequentChar(read(6)); break;
+            }
+        }
+        return result;
+    }
+    catch (...) {
         return std::nullopt;
     }
 }

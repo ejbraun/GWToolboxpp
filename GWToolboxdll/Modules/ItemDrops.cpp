@@ -44,10 +44,11 @@ namespace {
         uint8_t requirement_value = 0;
     };
     clock_t last_drops_written = 0;
-    clock_t csv_retry_timer = 0;
+    std::atomic<uint64_t> csv_retry_at = 0;
     std::mutex csv_mutex;
     std::vector<std::wstring> csv_lines;
-    std::atomic_bool csv_write_pending = false;
+    bool csv_write_pending = false;
+    ItemDrops::CsvStats csv_stats;
 
 
     using ItemModelID = decltype(GW::Item::model_id);
@@ -64,8 +65,7 @@ namespace {
     constexpr size_t kMaxRetainedDrops = 2000;
     constexpr size_t kTrimBatch = 200; // amortize the front-erase instead of doing it every single drop
 
-    // Whole-session running totals, bounded by distinct keys seen (item names/maps/etc.), not by drop
-    // count — these stay correct for the full session even once drop_history is trimmed. Everything
+    // Whole-session running totals and row numbers stay correct after drop_history is trimmed. Everything
     // but item name is keyed by its native game identifier (MapID/Rarity/ItemType/WeaponKey), not a
     // formatted string, so tallying is a plain enum lookup with no EncString decode dependency.
     uint64_t session_drop_count = 0;
@@ -80,6 +80,7 @@ namespace {
 
     void BumpTally(ItemDrops::DropTally& tally, const ItemDrops::PendingDrop* drop, int64_t gold)
     {
+        tally.csv_rows.push_back(static_cast<size_t>(session_drop_count - 1));
         ++tally.count;
         tally.quantity += drop->quantity;
         tally.gold_value += gold;
@@ -268,11 +269,8 @@ namespace {
 
     // The active session's CSV path, fixed the first time a drop is written and named by that moment
     // (not by calendar day) so each tracking session gets its own file and the "session" the tallies
-    // above describe has an unambiguous on-disk counterpart. Reset by ClearDropHistory().
-    std::filesystem::path GetItemDropCSVFilename() {
-        if (!session_csv_path.empty()) {
-            return session_csv_path;
-        }
+    // above describe has an unambiguous on-disk counterpart. Reset by ClearDropHistory() under csv_mutex.
+    std::filesystem::path NewItemDropCSVFilename() {
         const auto now = std::chrono::system_clock::now();
         const auto time = std::chrono::system_clock::to_time_t(now);
         std::tm tm = TextUtils::Time::SafeLocaltime(time);
@@ -281,8 +279,7 @@ namespace {
         std::wcsftime(date_buffer, sizeof(date_buffer) / sizeof(wchar_t), L"%Y-%m-%d_%H-%M-%S", &tm);
         std::wstring drops_basename = std::wstring(date_buffer) + L"_drops.csv";
 
-        session_csv_path = Resources::GetPath("item_drops", drops_basename);
-        return session_csv_path;
+        return Resources::GetPath("item_drops", drops_basename);
     }
 
     GW::AgentID GetItemOwner(const GW::ItemID item_id)
@@ -363,57 +360,77 @@ namespace {
     {
         pending_write_to_csv.push_back(item);
     }
+    bool WriteCsvBatch(const std::filesystem::path& path, const bool first, const std::vector<std::wstring>& lines)
+    {
+        std::error_code ec;
+        if (first) std::filesystem::create_directories(path.parent_path(), ec);
+        const auto previous_size = first ? 0 : std::filesystem::file_size(path, ec);
+        if (ec) {
+            Log::WarningW(L"Item drops: cannot access %s", path.c_str());
+            return false;
+        }
+        // Two clients can start a session in the same second. Retry with a fresh name on collision.
+        std::wofstream file(path, first ? std::ios::noreplace : std::ios::app);
+        if (!file) {
+            Log::WarningW(L"std::wofstream for %s failed", path.c_str());
+            return false;
+        }
+        if (first) file << ItemDrops::PendingDrop::GetCSVHeader() << L"\n";
+        for (const auto& line : lines) file << line << L"\n";
+        file.flush();
+        file.close();
+        if (file) return true;
+
+        // A failed flush may have already appended a prefix of the batch.
+        std::filesystem::resize_file(path, previous_size, ec);
+        Log::WarningW(L"Item drops: failed to finish writing %s", path.c_str());
+        if (ec) Log::WarningW(L"Item drops: could not roll back the incomplete batch in %s", path.c_str());
+        return false;
+    }
+
     void FlushCsvLinesOnWorker()
     {
         for (;;) {
-            auto lines = std::make_shared<std::vector<std::wstring>>();
+            std::vector<std::wstring> lines;
+            std::filesystem::path drops_filename;
+            uint64_t session;
             {
                 std::scoped_lock lock(csv_mutex);
-                lines->swap(csv_lines);
-                if (lines->empty()) {
+                if (csv_lines.empty()) {
                     csv_write_pending = false;
                     return;
                 }
+                lines.swap(csv_lines);
+                session = csv_stats.session;
+                drops_filename = session_csv_path;
             }
-            const auto drops_filename = GetItemDropCSVFilename();
-            std::error_code ec;
-            std::filesystem::create_directories(drops_filename.parent_path(), ec);
-            const bool file_exists = std::filesystem::exists(drops_filename, ec);
-            std::wofstream my_file;
-            if (!ec) {
-                my_file.exceptions(std::ios::goodbit);
-                my_file.open(drops_filename.c_str(), std::ios::app);
-            }
-            if (ec) {
-                Log::WarningW(L"std::filesystem::exists for %s failed", drops_filename.wstring().c_str());
-            }
-            else if (!my_file.is_open() || my_file.fail()) {
-                Log::WarningW(L"std::wofstream for %s failed", drops_filename.wstring().c_str());
-            }
-            else {
-                if (!file_exists) {
-                    my_file << ItemDrops::PendingDrop::GetCSVHeader() << L"\n";
-                }
-                for (const auto& line : *lines) {
-                    my_file << line << L"\n";
-                }
-                my_file.flush();
-                my_file.close();
+            const auto first = drops_filename.empty();
+            if (first) drops_filename = NewItemDropCSVFilename();
+            const auto written = WriteCsvBatch(drops_filename, first, lines);
+            std::scoped_lock lock(csv_mutex);
+            // Clear can start another session while this batch is on disk.
+            if (session != csv_stats.session) continue;
+            if (written) {
+                if (first) session_csv_path = std::move(drops_filename);
+                csv_stats.committed_rows += lines.size();
                 continue;
             }
-            std::scoped_lock lock(csv_mutex);
-            csv_lines.insert(csv_lines.begin(), std::make_move_iterator(lines->begin()), std::make_move_iterator(lines->end()));
-            csv_retry_timer = TIMER_INIT();
+            ++csv_stats.write_failures;
+            csv_lines.insert(csv_lines.begin(), std::make_move_iterator(lines.begin()), std::make_move_iterator(lines.end()));
+            csv_retry_at = GetTickCount64() + 5000;
             csv_write_pending = false;
             return;
         }
     }
     void FlushCsvLines()
     {
-        if (TIMER_DIFF(csv_retry_timer) < 5000)
-            return;
-        if (csv_write_pending.exchange(true))
-            return;
+        {
+            std::scoped_lock lock(csv_mutex);
+            if (csv_lines.empty() || csv_write_pending || GetTickCount64() < csv_retry_at) return;
+            csv_retry_at = 0;
+            csv_write_pending = true;
+            ++csv_stats.write_jobs;
+        }
         Resources::EnqueueWorkerTask(FlushCsvLinesOnWorker);
     }
     void WritePendingDropsToFile(bool force = false) {
@@ -570,14 +587,22 @@ void ItemDrops::Initialize()
 }
 
 void ItemDrops::Update(float) {
-    WritePendingDropsToFile();
-    FlushCsvLines();
+    WritePendingDropsToFile(!pending_full_exports.empty());
+    if (const auto retry = csv_retry_at.load(); retry && GetTickCount64() >= retry)
+        FlushCsvLines();
     if (pending_full_exports.empty()) {
+        return;
+    }
+    if (!pending_write_to_csv.empty()) return;
+    if (!session_drop_count) {
+        Log::Warning("Item drops: no session drops to export");
+        pending_full_exports.clear();
         return;
     }
     // Full-session export reads the already-durable session CSV, not drop_history (which is only a
     // recent rolling window) — this is the only way to get the whole session once trimming kicks in.
-    const auto source_path = GetItemDropCSVFilename();
+    const auto source_path = GetSessionCsvPath();
+    if (source_path.empty()) return;
     for (const auto& pending_export : pending_full_exports) {
         const auto filename = Resources::GetPath(pending_export);
         Resources::EnqueueWorkerTask([filename, source_path] {
@@ -914,9 +939,17 @@ std::string ItemDrops::WeaponCategoryName(GW::Constants::ItemType type, GW::Cons
     return category;
 }
 
+ItemDrops::CsvStats ItemDrops::GetCsvStats() const
+{
+    const auto lock = std::scoped_lock(csv_mutex);
+    return csv_stats;
+}
+
 std::filesystem::path ItemDrops::GetSessionCsvPath() const
 {
-    return GetItemDropCSVFilename();
+    const auto lock = std::unique_lock(csv_mutex, std::try_to_lock);
+    if (!lock || csv_write_pending || !csv_lines.empty()) return {};
+    return session_csv_path;
 }
 
 std::vector<ItemDrops::PendingDrop*>& ItemDrops::GetDropHistory()
@@ -927,9 +960,13 @@ std::vector<ItemDrops::PendingDrop*>& ItemDrops::GetDropHistory()
 void ItemDrops::ClearDropHistory()
 {
     pending_write_to_csv.clear();
+    pending_full_exports.clear();
     {
         std::scoped_lock lock(csv_mutex);
         csv_lines.clear();
+        session_csv_path.clear(); // next write picks a fresh timestamped file for the new session
+        csv_retry_at = 0;
+        csv_stats = {.session = csv_stats.session + 1};
     }
     for (auto drop : drop_history) {
         delete drop;
@@ -943,7 +980,6 @@ void ItemDrops::ClearDropHistory()
     tally_by_rarity.clear();
     tally_by_type.clear();
     tally_by_weapon.clear();
-    session_csv_path.clear(); // next write picks a fresh timestamped file for the new session
 }
 
 bool ItemDrops::IsTrackingEnabled() const

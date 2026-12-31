@@ -18,8 +18,8 @@
 #include <Utils/GameWorldCompositor.h>
 
 // The shared world shaders live with the original in-game renderer; both consumers use them.
-#include "Widgets/Minimap/Shaders/game_world_renderer_vs.h"
-#include "Widgets/Minimap/Shaders/game_world_renderer_dotted_ps.h"
+#include <CompiledShaders/game_world_renderer_vs.h>
+#include <CompiledShaders/game_world_renderer_dotted_ps.h>
 
 namespace {
     enum FrCacheEntryType : uint32_t {

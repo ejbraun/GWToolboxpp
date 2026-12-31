@@ -12,6 +12,7 @@
 #include <Utils/GameWorldCompositor.h>
 #include <Windows/EnvironmentAndLighting/D3DResources.h>
 #include <Windows/EnvironmentAndLighting/FlameLights.h>
+#include <Windows/EnvironmentAndLighting/Profile.h>
 #include <Windows/EnvironmentAndLighting/SceneRenderer.h>
 #include <Windows/EnvironmentAndLighting/SkyTextures.h>
 #include <Windows/EnvironmentAndLighting/GameSky.h>
@@ -23,16 +24,16 @@
 #include <Windows/EnvironmentAndLighting/EffectLights.h>
 #include <Windows/EnvironmentAndLighting/SunShadows.h>
 
-#include "Shaders/finish_ps.h"
-#include "Shaders/shaft_ps.h"
-#include "Shaders/point_light_ps.h"
-#include "Shaders/small_light_ps.h"
-#include "Shaders/sky_day_clear_ps.h"
-#include "Shaders/sky_day_clouds_ps.h"
-#include "Shaders/sky_night_clear_ps.h"
-#include "Shaders/sky_day_cloud_layer_ps.h"
-#include "Shaders/sky_night_cloud_layer_ps.h"
-#include "Shaders/sky_night_clouds_ps.h"
+#include <CompiledShaders/finish_ps.h>
+#include <CompiledShaders/shaft_ps.h>
+#include <CompiledShaders/point_light_ps.h>
+#include <CompiledShaders/small_light_ps.h>
+#include <CompiledShaders/sky_day_clear_ps.h>
+#include <CompiledShaders/sky_day_clouds_ps.h>
+#include <CompiledShaders/sky_night_clear_ps.h>
+#include <CompiledShaders/sky_day_cloud_layer_ps.h>
+#include <CompiledShaders/sky_night_cloud_layer_ps.h>
+#include <CompiledShaders/sky_night_clouds_ps.h>
 
 namespace {
     using namespace EnvironmentAndLighting;
@@ -785,6 +786,14 @@ namespace {
         return true;
     }
 
+    DrawSetup ReadDrawSetup(IDirect3DDevice9* device)
+    {
+        // Sampling avoids two clock queries on every native draw.
+        if (!Profile::enabled) return DrawSetup::Read(device);
+        const Profile::Sample sample(Profile::current.state, 64);
+        return DrawSetup::Read(device);
+    }
+
     template <typename Call>
     HRESULT RunDraw(IDirect3DDevice9* device, const DrawBatch& batch, Call&& call)
     {
@@ -804,7 +813,7 @@ namespace {
             DWORD depth_test = D3DZB_TRUE;
             device->GetRenderState(D3DRS_ZENABLE, &depth_test);
             if (depth_test) {
-                const auto state = DrawSetup::Read(device);
+                const auto state = ReadDrawSetup(device);
                 const auto depth_bound = IsWorldDepthBound(device);
                 if (!world_drawn && depth_is_ready && depth_bound) world_drawn = true;
                 // With SSAO on the game draws the world into a target of its own, so the world is told by its depth, not the back buffer.
@@ -851,7 +860,7 @@ namespace {
                 Compose(device);
             }
             else if (world_drawn && MapModels::CurrentDrawIsMarker()) {
-                const auto state = DrawSetup::Read(device);
+                const auto state = ReadDrawSetup(device);
                 marker = true;
                 glow = Glow::Wants(device, state, width, height, false, true);
                 FlameLights::Observe(device, state, batch, width, height);
@@ -943,7 +952,10 @@ namespace {
     {
         GW::Hook::EnterHook();
         // With the interface hidden no screen-space draw follows the world, so nothing else would compose.
-        if (enabled && !rendering) Compose(device);
+        if (enabled && !rendering) {
+            Compose(device);
+            SunShadows::ReleaseInactiveMaps();
+        }
         const auto result = end_scene.original(device);
         GW::Hook::LeaveHook();
         return result;
@@ -1084,7 +1096,9 @@ namespace EnvironmentAndLighting::SceneRenderer {
         Glow::BeginFrame(lights, environment.active && lights.enabled);
         highlight_strength = lights.highlights;
         Gloss::BeginFrame(environment.active && highlight_strength > 0.f);
-        SunShadows::BeginFrame(shadows, environment, has_camera ? &camera : nullptr);
+        auto effective_shadows = shadows;
+        effective_shadows.light_shadows = shadows.light_shadows && lights.enabled;
+        SunShadows::BeginFrame(effective_shadows, environment, has_camera ? &camera : nullptr);
         GameSky::BeginFrame(environment.map_id);
         // Entering a map and turning the effects on load the same way: every target and every caster at once, before the first effect.
         if (environment.active && (!resources_ready || entered_world)) {
@@ -1098,7 +1112,7 @@ namespace EnvironmentAndLighting::SceneRenderer {
                                              ? "Could not create the light buffers. Your graphics card may be out of memory or too old. Lower the game's resolution, then turn Mod effects off and on."
                                          : !Glow::Prepare(device, width, height)  ? "Could not create the glow buffers. Set Glow around flames and spells to 0 under Advanced > Lights, then turn Mod effects off and on."
                                          : !Gloss::Prepare(device, width, height) ? "Could not create the highlight buffer. Set Highlights on shiny equipment to 0 under Advanced > Lights, then turn Mod effects off and on."
-                                         : !SunShadows::Prepare(device)           ? "Could not create the shadow maps. Untick High-resolution shadows, or Sun and moon shadows and Lights cast shadows, then turn Mod effects off and on."
+                                         : !SunShadows::Prepare(device)           ? "Could not create the shadow maps. Lower Shadow resolution or disable shadows, then turn Mod effects off and on."
                                                                                   : nullptr;
                 if (failed_part) Fail(RendererStatus::DeviceError, failed_part);
                 resources_ready = !failed_part;

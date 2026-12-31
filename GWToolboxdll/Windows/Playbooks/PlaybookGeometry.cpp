@@ -33,6 +33,12 @@ namespace {
     {
         return card.direction && !card.filled && card.kind != PlaybookFile::EntryKind::circle && card.kind != PlaybookFile::EntryKind::instruction;
     }
+
+    std::vector<ShapeGeometry::Triangle> BuildArrows(const PlaybookFile::Card& card, const std::vector<GW::GamePos>& path)
+    {
+        const auto size = card.arrow_size > 0.f ? card.arrow_size : static_cast<float>(card.thickness) * arrow_length_per_thickness;
+        return ShapeGeometry::Arrows(path, size, card.arrow_spacing);
+    }
 }
 
 namespace PlaybookGeometry {
@@ -57,22 +63,27 @@ namespace PlaybookGeometry {
     {
         std::vector<GW::GamePos> path;
         if (!HasArrows(card) || !CardOutline(card, path)) return {};
-        const float size = card.arrow_size > 0.f ? card.arrow_size : static_cast<float>(card.thickness) * arrow_length_per_thickness;
-        return ShapeGeometry::Arrows(path, size, card.arrow_spacing);
+        return BuildArrows(card, path);
     }
 
-    std::vector<Triangle> BuildCardTriangles(const PlaybookFile::Card& card, const float min_thickness)
+    CardMesh::CardMesh(const PlaybookFile::Card& card) : thickness(static_cast<float>(card.thickness))
     {
-        std::vector<Triangle> triangles;
-        std::vector<GW::GamePos> points;
-        if (CardFillRing(card, points)) {
-            triangles = ShapeGeometry::Fill(points);
+        if (CardFillRing(card, outline)) {
+            fill = ShapeGeometry::Fill(outline);
+            outline.push_back(outline.front());
         }
-        if (!CardOutline(card, points)) return triangles;
-        const auto stroke = ShapeGeometry::Stroke(points, std::max(static_cast<float>(card.thickness), min_thickness));
-        triangles.insert(triangles.end(), stroke.begin(), stroke.end());
-        const auto arrows = CardArrows(card);
-        triangles.insert(triangles.end(), arrows.begin(), arrows.end());
-        return triangles;
+        else if (!CardOutline(card, outline)) return;
+        if (HasArrows(card)) arrows = BuildArrows(card, outline);
+    }
+
+    const std::vector<Triangle>& CardMesh::Stroke(const View view, const float min_thickness)
+    {
+        auto& stroke = strokes[static_cast<size_t>(view)];
+        const auto width = std::max(thickness, min_thickness);
+        if (stroke.width != width) {
+            stroke.triangles = ShapeGeometry::Stroke(outline, width);
+            stroke.width = width;
+        }
+        return stroke.triangles;
     }
 }

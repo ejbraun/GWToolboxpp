@@ -39,7 +39,7 @@ public:
 
     // --- Texture decoding ---
     static GwTexture LoadGreyscaleTextureFromFileId(uint32_t file_id);
-    static GwTexture LoadAlphaTextureFromFileId(uint32_t file_id, uint32_t max_size);
+    static GwTexture LoadAlphaTextureFromFileId(uint32_t file_id, uint32_t max_size, std::shared_ptr<const std::atomic_bool>* completion = nullptr);
     static bool ReadDatFile(const wchar_t* fileHash, std::vector<uint8_t>* bytes_out, uint32_t stream_id = 0);
 
     // stream_id picks a stream within the file; item/armor UI icons live at stream 1 of the model file.

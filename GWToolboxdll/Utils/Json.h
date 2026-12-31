@@ -7,3 +7,6 @@
 struct SizeOptimisedJson : glz::opts {
     glz::optimization_level optimization_level = glz::optimization_level::size;
 };
+
+inline constexpr SizeOptimisedJson lenient_json_opts{{.error_on_unknown_keys = false}};
+inline constexpr SizeOptimisedJson pretty_json_opts{{.prettify = true}};

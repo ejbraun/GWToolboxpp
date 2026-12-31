@@ -7,8 +7,8 @@
 #include <Windows/EnvironmentAndLighting/SkyTextures.h>
 #include <Windows/EnvironmentAndLighting/WaterMaterial.h>
 
-#include "Shaders/water_ps.h"
-#include "Shaders/water_vs.h"
+#include <CompiledShaders/water_ps.h>
+#include <CompiledShaders/water_vs.h>
 
 namespace {
     using namespace EnvironmentAndLighting;

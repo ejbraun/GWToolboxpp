@@ -96,7 +96,6 @@ add_tb_plugin(DBBox ${DBBOX_PLUGIN_VERSION})
 
 set(DBBOX_FEATURES
     DhuumCalculator
-    PartyReorder
     PitsSoulsWindow
     TacticalMinimap
     TrackerAdvanced)

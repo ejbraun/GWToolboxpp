@@ -19,8 +19,6 @@
 namespace {
     constexpr auto format_name = "gwtoolbox.playbook";
     constexpr uint32_t format_version = 1;
-    constexpr SizeOptimisedJson json_opts{{.error_on_unknown_keys = false}};
-    constexpr SizeOptimisedJson pretty_json_opts{{.error_on_unknown_keys = false, .prettify = true}};
 
     uint32_t save_count = 0;
     std::optional<uint32_t> library_version;
@@ -29,7 +27,7 @@ namespace {
     bool ParsePlaybook(const std::string& text, PlaybookFile::Playbook& out, std::string& error)
     {
         PlaybookFile::Playbook parsed;
-        if (const auto ec = glz::read<json_opts>(parsed, text); ec) {
+        if (const auto ec = glz::read<lenient_json_opts>(parsed, text); ec) {
             error = glz::format_error(ec, text);
             return false;
         }

@@ -2,6 +2,7 @@
 
 #include <GWToolbox.h>
 #include <ArmorSwap/ArmorSwap.h>
+#include <PartyReorder/PartyReorder.h>
 #include <ProjectileIndicator/ProjectileIndicator.h>
 #include <Slowload/Slowload.h>
 #include <ShadowstepPredictor/ShadowstepPredictor.h>
@@ -30,17 +31,19 @@ void SCTools::Initialize()
 {
     Parent::Initialize();
     terminating = false;
-    features.reserve(6);
+    features.reserve(7);
     features.push_back({"ArmorSwap", "ArmorSwap", std::make_unique<ArmorSwap::Plugin>()});
     features.push_back({"ProjectileIndicator", "ProjectileIndicator", std::make_unique<ProjectileIndicator>()});
     features.push_back({"Slowload", "Slowload", std::make_unique<Slowload>()});
     features.push_back({"ShadowstepPredictor", "Shadowstep Predictor", std::make_unique<ShadowstepPredictor>()});
     features.push_back({"SpeedrunScriptingTools", "SpeedrunScriptingTools", std::make_unique<SpeedrunScriptingTools>()});
     features.push_back({"TargetDetector", "TargetDetector", std::make_unique<TargetDetector>()});
+    features.push_back({"PartyReorder", "Party Reorder", std::make_unique<PartyReorder>()});
 }
 
 void SCTools::LoadSettings(SettingsDoc& doc, ToolboxIni* legacy)
 {
+    const ExtendedSettings::Batch batch(ExtendedSettings::Batch::Mode::Load);
     Parent::LoadSettings(doc, legacy);
     const auto folder = file.parent_path();
     std::vector<std::string> enabled;
@@ -54,6 +57,7 @@ void SCTools::LoadSettings(SettingsDoc& doc, ToolboxIni* legacy)
 
 void SCTools::SaveSettings(SettingsDoc& doc)
 {
+    ExtendedSettings::Batch batch(ExtendedSettings::Batch::Mode::Save);
     const auto folder = file.parent_path();
     std::vector<std::string> enabled;
     for (const auto& feature : features) {
@@ -63,6 +67,7 @@ void SCTools::SaveSettings(SettingsDoc& doc)
     }
     SaveSetting("enabled_features", enabled);
     Parent::SaveSettings(doc);
+    if (!batch.Commit()) Log::Error("Could not save SCTools settings to GWTBExtended.json");
 }
 
 void SCTools::DrawSettingsInternal()

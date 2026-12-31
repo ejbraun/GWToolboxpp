@@ -41,13 +41,16 @@
 namespace {
     struct Player {
         GW::Constants::Profession primary = GW::Constants::Profession::None;
+        GW::Constants::Profession secondary = GW::Constants::Profession::None;
         std::array<GW::Constants::SkillID, 8> skills{};
+        bool operator==(const Player&) const = default;
     };
 
     Player GetPlayer(const GW::AgentLiving& self)
     {
         Player player;
         player.primary = static_cast<GW::Constants::Profession>(self.primary);
+        player.secondary = static_cast<GW::Constants::Profession>(self.secondary);
         if (const auto* skillbar = GW::SkillbarMgr::GetPlayerSkillbar()) {
             for (size_t i = 0; i < player.skills.size(); i++) {
                 player.skills[i] = skillbar->skills[i].skill_id;
@@ -79,9 +82,8 @@ namespace {
         return !AnySkillOnBar(skills, player);
     }
 
-    bool MatchesTeamSize(const PlaybookFile::Playbook& playbook)
+    bool MatchesTeamSize(const PlaybookFile::Playbook& playbook, const uint32_t team_players)
     {
-        const auto team_players = GW::PartyMgr::GetPartyPlayerCount();
         return team_players >= playbook.min_team_size && team_players <= playbook.max_team_size;
     }
 
@@ -90,26 +92,86 @@ namespace {
         return MatchesIncludeSkills(playbook.include_skills, player) && MatchesExcludeSkills(playbook.exclude_skills, player);
     }
 
-    std::vector<const PlaybookFile::Entry*> FindPlaybooks(const uint32_t map_id, const GW::Constants::InstanceType instance, const Player& player)
-    {
-        std::vector<const PlaybookFile::Entry*> found;
-        if (instance != GW::Constants::InstanceType::Explorable) return found;
-        for (const auto& entry : PlaybookFile::Library()) {
-            const auto& playbook = entry.playbook;
-            if (!playbook.enabled || playbook.map_id != map_id) continue;
-            if (!MatchesTeamSize(playbook) || !MatchesProfessions(playbook.professions, player) || !MatchesSkills(playbook, player)) continue;
-            found.push_back(&entry);
+    struct MatchKey {
+        uint32_t revision;
+        uint32_t map;
+        uint32_t team;
+        Player player;
+        bool operator==(const MatchKey&) const = default;
+    };
+
+    struct ApplicableCache {
+        std::optional<MatchKey> key;
+        std::vector<const PlaybookFile::Entry*> entries;
+        std::vector<const PlaybookFile::Entry*> next;
+        uint64_t generation = 0;
+        int frame = -1;
+
+        void Clear()
+        {
+            if (!key) return;
+            key.reset();
+            entries.clear();
+            ++generation;
         }
-        return found;
+
+        void Refresh()
+        {
+            if (GW::Map::GetInstanceType() != GW::Constants::InstanceType::Explorable) return Clear();
+            const auto revision = PlaybookFile::Revision();
+            const auto& library = PlaybookFile::Library();
+            if (library.empty()) return Clear();
+            const auto map = static_cast<uint32_t>(GW::Map::GetMapID());
+            const auto now = ImGui::GetCurrentContext() ? ImGui::GetFrameCount() : -1;
+            if (key && key->revision == revision && key->map == map && now > 0 && now == frame) return;
+            const auto* self = GW::Agents::GetControlledCharacter();
+            if (!self) return Clear();
+            frame = now;
+            const MatchKey current{revision, map, GW::PartyMgr::GetPartyPlayerCount(), GetPlayer(*self)};
+            if (key == current) return;
+
+            next.clear();
+            for (const auto& entry : library) {
+                const auto& playbook = entry.playbook;
+                if (!playbook.enabled || playbook.map_id != map) continue;
+                if (!MatchesTeamSize(playbook, current.team) || !MatchesProfessions(playbook.professions, current.player) || !MatchesSkills(playbook, current.player)) continue;
+                next.push_back(&entry);
+            }
+            // A reload can reuse entry addresses. A party change alone need not rebuild the terrain.
+            if (!key || key->revision != revision || key->map != map || next != entries) {
+                ++generation;
+                entries.swap(next);
+            }
+            key = current;
+        }
+    };
+
+    ApplicableCache matches;
+
+    const std::vector<const PlaybookFile::Entry*>& ApplicablePlaybooks()
+    {
+        matches.Refresh();
+        return matches.entries;
     }
 
-    std::vector<const PlaybookFile::Entry*> ApplicablePlaybooks()
+    struct RenderCard {
+        const PlaybookFile::Card* card;
+        PlaybookGeometry::CardMesh mesh;
+    };
+    std::vector<RenderCard> render_cards;
+    uint64_t cards_generation = 0;
+
+    void SyncCards()
     {
-        const auto instance = GW::Map::GetInstanceType();
-        if (instance != GW::Constants::InstanceType::Explorable && instance != GW::Constants::InstanceType::Outpost) return {};
-        const auto* self = GW::Agents::GetControlledCharacter();
-        if (!self) return {};
-        return FindPlaybooks(static_cast<uint32_t>(GW::Map::GetMapID()), instance, GetPlayer(*self));
+        const auto& applicable = ApplicablePlaybooks();
+        if (cards_generation == matches.generation) return;
+        render_cards.clear();
+        for (const auto* entry : applicable) {
+            for (const auto& card : entry->playbook.cards) {
+                if (card.enabled) render_cards.emplace_back(&card, PlaybookGeometry::CardMesh(card));
+            }
+        }
+        cards_generation = matches.generation;
     }
 
     bool ProjectPoint(const MapOverlay::Frame& frame, const GW::GamePos& point, ImVec2& out)
@@ -126,34 +188,29 @@ namespace {
         return ProjectPoint(frame, triangle.corners[0], out[0]) && ProjectPoint(frame, triangle.corners[1], out[1]) && ProjectPoint(frame, triangle.corners[2], out[2]);
     }
 
-    void DrawCard(const MapOverlay::Frame& frame, const PlaybookFile::Card& card)
-    {
-        std::vector<GW::GamePos> outline;
-        const auto pixels_per_gwinch = PlaybookGeometry::CardOutline(card, outline) ? MapOverlay::PixelsPerGameUnit(frame, [](const GW::GamePos& point, GW::Vec2f& out) { return WorldMapWidget::GamePosToWorldMap(point, out); }, outline.front()) : 0.f;
-        for (const auto& triangle : PlaybookGeometry::BuildCardTriangles(card, pixels_per_gwinch > 0.f ? 1.f / pixels_per_gwinch : 0.f)) {
-            std::array<ImVec2, 3> screen;
-            if (!ProjectTriangle(frame, triangle, screen)) continue;
-            frame.draw_list->AddTriangleFilled(screen[0], screen[1], screen[2], card.color);
-        }
-    }
+    using View = PlaybookGeometry::CardMesh::View;
 
-    void DrawOverlay(const MapOverlay::Frame& frame)
+    void DrawOverlay(const MapOverlay::Frame& frame, const View view)
     {
-        for (const auto* entry : ApplicablePlaybooks()) {
-            for (const auto& card : entry->playbook.cards) {
-                if (card.enabled && PlaybookFile::IsDrawn(card)) DrawCard(frame, card);
-            }
+        SyncCards();
+        for (auto& [card, mesh] : render_cards) {
+            if (!PlaybookFile::IsDrawn(*card) || !mesh.Origin()) continue;
+            const auto scale = MapOverlay::PixelsPerGameUnit(frame, [](const GW::GamePos& point, GW::Vec2f& out) { return WorldMapWidget::GamePosToWorldMap(point, out); }, *mesh.Origin());
+            mesh.DrawTriangles(view, scale > 0.f ? 1.f / scale : 0.f, [&](const auto& triangle) {
+                std::array<ImVec2, 3> screen;
+                if (ProjectTriangle(frame, triangle, screen)) frame.draw_list->AddTriangleFilled(screen[0], screen[1], screen[2], card->color);
+            });
         }
     }
 
     void OnMissionMapOverlay(const MapOverlay::Frame& frame)
     {
-        if (PlaybooksWindow::Instance().draw_on_mission_map) DrawOverlay(frame);
+        if (PlaybooksWindow::Instance().draw_on_mission_map) DrawOverlay(frame, View::MissionMap);
     }
 
     void OnWorldMapOverlay(const MapOverlay::Frame& frame)
     {
-        if (PlaybooksWindow::Instance().draw_on_world_map) DrawOverlay(frame);
+        if (PlaybooksWindow::Instance().draw_on_world_map) DrawOverlay(frame, View::WorldMap);
     }
 
     void DrawWorldMapPanel()
@@ -161,25 +218,26 @@ namespace {
         ImGui::Checkbox("Show playbooks", &PlaybooksWindow::Instance().draw_on_world_map);
     }
 
-    void AddCardGeometry(std::vector<D3DVertex>& vertices, const PlaybookFile::Card& card, const float min_thickness)
-    {
-        for (const auto& triangle : PlaybookGeometry::BuildCardTriangles(card, min_thickness)) {
-            for (const auto& corner : triangle.corners) {
-                vertices.emplace_back(corner.x, corner.y, card.color);
-            }
-        }
-    }
-
-    std::vector<D3DVertex> BuildMinimapTriangles(const float min_thickness)
-    {
+    struct MinimapCards {
+        uint64_t generation = 0;
+        float minimum = 0.f;
         std::vector<D3DVertex> triangles;
-        for (const auto* entry : ApplicablePlaybooks()) {
-            for (const auto& card : entry->playbook.cards) {
-                if (card.enabled) AddCardGeometry(triangles, card, min_thickness);
+
+        void Update(const float min_thickness)
+        {
+            SyncCards();
+            if (generation == cards_generation && minimum == min_thickness) return;
+            generation = cards_generation;
+            minimum = min_thickness;
+            triangles.clear();
+            for (auto& [card, mesh] : render_cards) {
+                mesh.DrawTriangles(View::Minimap, minimum, [&](const auto& triangle) {
+                    for (const auto& corner : triangle.corners) triangles.emplace_back(corner.x, corner.y, card->color);
+                });
             }
         }
-        return triangles;
-    }
+    };
+    MinimapCards minimap_cards;
 
     class PlaybookMinimapRenderer : public MinimapRenderer {
     public:
@@ -187,7 +245,8 @@ namespace {
         {
             if (!PlaybooksWindow::Instance().draw_on_minimap || context.view_override) return;
             const auto pixels_per_gwinch = context.PixelsPerGwinch();
-            const auto triangles = BuildMinimapTriangles(pixels_per_gwinch > 0.f ? 1.f / pixels_per_gwinch : 0.f);
+            minimap_cards.Update(pixels_per_gwinch > 0.f ? 1.f / pixels_per_gwinch : 0.f);
+            const auto& triangles = minimap_cards.triangles;
             if (triangles.size() < 3) return;
             const auto identity = DirectX::XMMatrixIdentity();
             device->SetTransform(D3DTS_WORLD, reinterpret_cast<const D3DMATRIX*>(&identity));
@@ -199,8 +258,7 @@ namespace {
     PlaybookMinimapRenderer minimap_renderer;
 
     std::vector<GameWorldRenderer::GenericPolyRenderable> world_renderables;
-    std::vector<std::string> world_files;
-    uint32_t world_revision = std::numeric_limits<uint32_t>::max();
+    uint64_t world_generation = 0;
     int world_token = 0;
 
     void AddCardToWorld(std::vector<GameWorldRenderer::GenericPolyRenderable>& out, const GW::Constants::MapID map_id, const PlaybookFile::Card& card)
@@ -216,24 +274,11 @@ namespace {
         }
     }
 
-    std::vector<std::string> ApplicableFileNames(const std::vector<const PlaybookFile::Entry*>& applicable)
-    {
-        std::vector<std::string> names;
-        names.reserve(applicable.size());
-        for (const auto* entry : applicable) {
-            names.push_back(entry->file_name);
-        }
-        return names;
-    }
-
     void SyncWorldRenderables()
     {
-        const auto applicable = ApplicablePlaybooks();
-        const auto names = ApplicableFileNames(applicable);
-        const auto revision = PlaybookFile::Revision();
-        if (names == world_files && revision == world_revision) return;
-        world_files = names;
-        world_revision = revision;
+        const auto& applicable = ApplicablePlaybooks();
+        if (world_generation == matches.generation) return;
+        world_generation = matches.generation;
         world_renderables.clear();
         for (const auto* entry : applicable) {
             const auto map_id = static_cast<GW::Constants::MapID>(entry->playbook.map_id);
@@ -288,9 +333,9 @@ namespace {
         PlaybookWindow::OpenNew(map_id);
     }
 
-    void MarkIfMatches(const bool matches)
+    void MarkIfMatches(const bool matched)
     {
-        if (matches) ImGui::TableSetBgColor(ImGuiTableBgTarget_CellBg, match_color);
+        if (matched) ImGui::TableSetBgColor(ImGuiTableBgTarget_CellBg, match_color);
     }
 
     void DrawFooterButtons()
@@ -309,10 +354,12 @@ namespace {
         const float footer_height = ImGui::GetFrameHeightWithSpacing();
 
         const auto& library = PlaybookFile::Library();
-        const auto applicable = ApplicablePlaybooks();
-        const auto* self = GW::Agents::GetControlledCharacter();
-        const std::optional<Player> player = self ? std::optional<Player>(GetPlayer(*self)) : std::nullopt;
+        const auto& applicable = ApplicablePlaybooks();
+        const auto* self = !matches.key && !library.empty() ? GW::Agents::GetControlledCharacter() : nullptr;
+        const auto player = matches.key ? std::optional(matches.key->player) : self ? std::optional(GetPlayer(*self)) : std::nullopt;
         const auto current_map = static_cast<uint32_t>(GW::Map::GetMapID());
+        const auto team = matches.key ? matches.key->team : GW::PartyMgr::GetPartyPlayerCount();
+        size_t running_index = 0;
 
         const auto table_flags = ImGuiTableFlags_Borders | ImGuiTableFlags_RowBg | ImGuiTableFlags_SizingStretchProp | ImGuiTableFlags_ScrollY;
         if (!ImGui::BeginTable("##playbook_table", 8, table_flags, ImVec2(0.f, -footer_height))) return;
@@ -340,7 +387,8 @@ namespace {
             const auto& playbook = entry.playbook;
             ImGui::TableNextRow();
             ImGui::PushID(static_cast<int>(i));
-            const bool running = std::ranges::any_of(applicable, [&entry](const PlaybookFile::Entry* applied) { return applied->file_name == entry.file_name; });
+            const auto running = running_index < applicable.size() && applicable[running_index] == &entry;
+            if (running) ++running_index;
             if (running) ImGui::TableSetBgColor(ImGuiTableBgTarget_RowBg0, running_color);
 
             ImGui::TableNextColumn();
@@ -355,7 +403,7 @@ namespace {
             ImGui::TextUnformatted(Resources::GetMapName(static_cast<GW::Constants::MapID>(playbook.map_id))->string().c_str());
 
             ImGui::TableNextColumn();
-            MarkIfMatches(MatchesTeamSize(playbook));
+            MarkIfMatches(MatchesTeamSize(playbook, team));
             ImGui::Text("%u-%u", playbook.min_team_size, playbook.max_team_size);
 
             ImGui::TableNextColumn();
@@ -419,9 +467,11 @@ namespace {
     }
 }
 
-std::vector<const PlaybookFile::Entry*> PlaybooksWindow::GetApplicablePlaybooks() const
+const std::vector<const PlaybookFile::Entry*>& PlaybooksWindow::GetApplicablePlaybooks(uint64_t& generation) const
 {
-    return ApplicablePlaybooks();
+    const auto& applicable = ApplicablePlaybooks();
+    generation = matches.generation;
+    return applicable;
 }
 
 void PlaybooksWindow::LoadSettings(SettingsDoc& doc, ToolboxIni* legacy)
@@ -466,8 +516,11 @@ void PlaybooksWindow::Terminate()
         world_token = 0;
     }
     world_renderables.clear();
-    world_files.clear();
-    world_revision = std::numeric_limits<uint32_t>::max();
+    world_generation = 0;
+    matches.Clear();
+    render_cards.clear();
+    cards_generation = 0;
+    minimap_cards = {};
     MinimapRenderer::UnregisterRenderer(&minimap_renderer);
     MissionMapWidget::RemoveOverlayCallback(&OnMissionMapOverlay);
     WorldMapWidget::RemoveOverlayCallback(&OnWorldMapOverlay);

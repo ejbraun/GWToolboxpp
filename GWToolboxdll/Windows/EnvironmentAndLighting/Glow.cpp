@@ -4,10 +4,10 @@
 #include <Windows/EnvironmentAndLighting/FlameLights.h>
 #include <Windows/EnvironmentAndLighting/Glow.h>
 
-#include "Shaders/glow_ps.h"
-#include "Shaders/additive_marker_ps.h"
-#include "Shaders/opaque_marker_ps.h"
-#include "Shaders/lamp_ps.h"
+#include <CompiledShaders/glow_ps.h>
+#include <CompiledShaders/additive_marker_ps.h>
+#include <CompiledShaders/opaque_marker_ps.h>
+#include <CompiledShaders/lamp_ps.h>
 
 namespace EnvironmentAndLighting::Glow {
     namespace {

@@ -1068,7 +1068,11 @@ void SpeedrunScriptingTools::LoadSettings(const wchar_t* folder)
         }
     }
 #endif
-    if (!loadFromSettingsDoc(stagedSettings, stagedLegacy)) return;
+    if (!loadFromSettingsDoc(stagedSettings, stagedLegacy)) {
+        // A successful manual restore still needs the destination when the first decode failed.
+        settings.location_on_disk = stagedSettings.location_on_disk;
+        return;
+    }
     settings = std::move(stagedSettings);
     legacy_ini = std::move(stagedLegacy);
     LoadUISettings();
@@ -1107,9 +1111,25 @@ bool SpeedrunScriptingTools::loadFromBackup(const std::filesystem::path& path)
 void SpeedrunScriptingTools::SaveSettings([[maybe_unused]] const wchar_t* folder)
 {
     if (!settingsLoaded || !settingsLoadError.empty()) return;
+#ifndef GWToolboxdll_EXPORTS
     const FilePersistence::ScopedConfigLock configLock;
     if (!configLock.Acquired()) {
         logMessage(std::format("Unable to save SST settings: {}", configLock.Error()), Name());
+        return;
+    }
+#endif
+    const auto encode = [](const auto& entries) {
+        OutputStream stream;
+        for (const auto& entry : entries) stream << serialize(entry);
+        return encodeString(stream.str());
+    };
+    const auto scripts = encode(m_scripts);
+    const auto groups = encode(m_groups);
+    if (!scripts || !groups) {
+#ifdef GWToolboxdll_EXPORTS
+        ExtendedSettings::CancelSave();
+#endif
+        logMessage("Unable to encode SST scripts or groups. The previous settings and backups were kept.", Name());
         return;
     }
     SaveSetting("version", currentVersion);
@@ -1118,45 +1138,26 @@ void SpeedrunScriptingTools::SaveSettings([[maybe_unused]] const wchar_t* folder
     SaveSetting("clearScriptsKey", clearScriptsKey.keyData);
     SaveSetting("clearScriptsMod", clearScriptsKey.modifier);
 
-    {
-        OutputStream stream;
-        for (const auto& script : m_scripts) {
-            stream << serialize(script);
-        }
-
-        if (const auto encoded = encodeString(stream.str())) {
-            SaveSetting("scripts", *encoded);
-        }
-    }
-    {
-        OutputStream stream;
-        for (const auto& group : m_groups) 
-        {
-            stream << serialize(group);
-        }
-        if (const auto encoded = encodeString(stream.str())) 
-        {
-            SaveSetting("groups", *encoded);
-        }
-    }
-
+    SaveSetting("scripts", *scripts);
+    SaveSetting("groups", *groups);
     SaveUISettings();
+    const auto backup = [](const char* name, const SettingsDoc& savedSettings) {
+        try {
+            BackupManager::getInstance().save(PluginUtils::StringToWString(name), savedSettings);
+        }
+        catch (const std::filesystem::filesystem_error& error) {
+            logMessage(std::format("SST settings saved, but the backup failed: {}", error.what()), name);
+        }
+    };
+    const auto hasScripts = !m_scripts.empty() || !m_groups.empty();
 #ifdef GWToolboxdll_EXPORTS
-    const auto saved = ExtendedSettings::Save(Name(), settings);
+    const auto saved = ExtendedSettings::Save(Name(), settings, hasScripts ? +backup : nullptr);
 #else
     const auto saved = settings.SaveFile(GetSettingFile(folder));
+    if (saved && hasScripts) backup(Name(), settings);
 #endif
     if (!saved) {
         logMessage("Unable to save SST settings; the previous file and backups were kept.", Name());
-        return;
-    }
-    try {
-        if (!m_scripts.empty() || !m_groups.empty()) {
-            BackupManager::getInstance().save(PluginUtils::StringToWString(Name()), settings);
-        }
-    }
-    catch (const std::filesystem::filesystem_error& error) {
-        logMessage(std::format("SST settings saved, but the backup failed: {}", error.what()), Name());
     }
 }
 

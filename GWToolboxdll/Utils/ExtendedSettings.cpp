@@ -1,9 +1,9 @@
 #include <Utils/ExtendedSettings.h>
 
 #include <algorithm>
-#include <fstream>
-#include <iterator>
 #include <map>
+#include <mutex>
+#include <optional>
 #include <string>
 #include <vector>
 
@@ -20,17 +20,20 @@ namespace {
         const char* category;
     };
 
+    constexpr Feature party_reorder{"PartyReorder", "PartyReorder"};
     constexpr Feature features[] = {
         {"SCTools", "SCTools"}, {"Armor Swap", "ArmorSwap"}, {"ProjectileIndicator", "ProjectileIndicator"},
         {"Slowload", "Slowload"}, {"Shadowstep Predictor", "ShadowstepPredictor"}, {"SpeedrunScriptingTools", "SST"},
         {"TargetDetector", "TargetDetector"}, {"SkinChanger", "SkinChanger"}, {"Dialogs", "Dialogs"},
         {"LootNotifier", "LootNotifier"}, {"AgentPopTimer", "AgentPopTimer"}, {"DeathPenaltyTimer", "DeathPenaltyTimer"},
-        {"Heartbeat Timer", "HeartbeatPlugin"}
+        {"Heartbeat Timer", "HeartbeatPlugin"}, party_reorder
     };
 
     constexpr std::string_view private_sections[] = {"ToS", "Agent Appearance"};
+    constexpr std::string_view profile_sections[] = {"ToS", "Agent Appearance", "Game Settings", "Minimap", "Environment and Lighting"};
     constexpr Feature profile_keys[] = {
-        {"Game Settings", "recolor_name_tags"}, {"Minimap", "spirit_extended_range_migrated"}
+        {"Game Settings", "recolor_name_tags"}, {"Minimap", "spirit_extended_range_migrated"},
+        {"Environment and Lighting", "low_resolution_shadows"}
     };
 
     constexpr auto filename = L"GWTBExtended.json";
@@ -60,10 +63,8 @@ namespace {
 
         // Disabled features may not run their typed INI reader until a much later session.
         if (!fs::exists(ini, ec)) return !ec;
-        std::ifstream input(ini, std::ios::binary);
-        if (!input) return false;
-        auto buffer = std::string(std::istreambuf_iterator(input), {});
-        if (input.bad()) return false;
+        std::string buffer;
+        if (!FilePersistence::ReadFileBytes(ini, buffer)) return false;
         if (buffer.starts_with("\xef\xbb\xbf")) buffer.erase(0, 3);
         if (buffer.empty()) return true;
         ToolboxIni parsed;
@@ -73,18 +74,39 @@ namespace {
         return true;
     }
 
-    bool StoreProfile(SettingsDoc& extended, const std::string& key, const SettingsDoc& profile)
+    bool VisitProfile(const SettingsDoc& profile, auto&& store)
     {
         for (const auto section : private_sections) {
-            SettingsDoc::Section values;
-            if (profile.HasSection(section) && !profile.GetStruct(section, values)) return false;
-            extended.Set(section, key, values);
+            const auto* values = profile.FindSection(section);
+            const SettingsDoc::Section empty;
+            if (!store(section, values ? *values : empty)) return false;
         }
         for (const auto& [section, field] : profile_keys) {
             if (!profile.Has(section, field)) continue;
             bool value = false;
             if (!profile.Get(section, field, value)) return false;
-            extended.Set(section, key, std::map<std::string, bool>{{field, value}});
+            if (!store(section, SettingsDoc::Section{{field, value ? "true" : "false"}})) return false;
+        }
+        return true;
+    }
+
+    bool StoreProfile(SettingsDoc& extended, const std::string& key, const SettingsDoc& profile)
+    {
+        return VisitProfile(profile, [&](const std::string_view section, const SettingsDoc::Section& values) {
+            extended.Set(section, key, values);
+            return true;
+        });
+    }
+
+    bool ImportPartyReorderEnabled(const SettingsDoc& bundle, SettingsDoc& extended)
+    {
+        std::vector<std::string> legacy;
+        if (!bundle.Get("DBBox", "enabled_features", legacy) || !std::ranges::contains(legacy, party_reorder.name)) return true;
+        std::vector<std::string> enabled;
+        if (extended.Has("SCTools", "enabled_features") && !extended.Get("SCTools", "enabled_features", enabled)) return false;
+        if (!std::ranges::contains(enabled, party_reorder.name)) {
+            enabled.emplace_back(party_reorder.name);
+            extended.Set("SCTools", "enabled_features", enabled);
         }
         return true;
     }
@@ -110,6 +132,7 @@ namespace {
             extended.Set("SCTools", "enabled_features", enabled);
         }
 
+        if (!ImportPartyReorderEnabled(bundle, extended)) return false;
         const auto active = current.location_on_disk.parent_path();
         if (!StoreProfile(extended, ProfileKey(active), current)) return false;
         const auto configs = root / L"configs";
@@ -135,6 +158,131 @@ namespace {
         std::error_code ec;
         return fs::file_size(path, ec) > 0 && !ec && doc.LoadFile(path);
     }
+
+    // The plugin ABI has no transaction parameter. Only synchronous callbacks on this thread join.
+    thread_local ExtendedSettings::BatchState* active = nullptr;
+
+    struct Baseline {
+        fs::path path;
+        SettingsDoc::Section values;
+    };
+    std::mutex baseline_mutex;
+    std::map<std::string_view, Baseline> baselines;
+}
+
+struct ExtendedSettings::BatchState {
+    struct Change {
+        std::string_view section;
+        fs::path path;
+        SettingsDoc::Section edits;
+        const char* name = nullptr;
+        OnSaved on_saved = nullptr;
+    };
+
+    BatchState* previous = active;
+    std::optional<FilePersistence::ScopedConfigLock> write_lock;
+    SettingsDoc document;
+    std::vector<Change> changes;
+    bool failed = false;
+    bool dirty = false;
+
+    bool Open(const fs::path& path, const SettingsDoc* seed = nullptr)
+    {
+        if (failed) return false;
+        if (!document.location_on_disk.empty()) {
+            if (path != document.location_on_disk) failed = true;
+            return !failed;
+        }
+        const FilePersistence::ScopedConfigLock lock;
+        std::error_code ec;
+        // Migration is a load operation. A missing file during save invalidates the loaded baselines.
+        if (lock.Acquired() && seed && !write_lock && !fs::exists(path, ec) && !ec) {
+            failed = !Import(path.parent_path(), *seed, document) || !document.SaveFile(path, true);
+            if (!failed) document.location_on_disk = path;
+        }
+        else {
+            failed = !lock.Acquired() || ec || !Read(document, path);
+            // Existing installations have already migrated the other features and may have edited them since.
+            if (!failed && seed && !write_lock && !document.HasSection(party_reorder.category)) {
+                const auto plugins = path.parent_path() / L"plugins";
+                SettingsDoc bundle;
+                failed = !ImportFeature(plugins, party_reorder, document) || !bundle.LoadFile(plugins / L"DBBox.json")
+                      || !ImportPartyReorderEnabled(bundle, document) || !document.SaveFile(path, true);
+            }
+        }
+        return !failed;
+    }
+
+    // Only local edits supersede the fresh disk snapshot. Another client may have saved other keys.
+    bool Merge(Change& change, SettingsDoc::Section& disk, const SettingsDoc::Section& local)
+    {
+        const auto lock = std::scoped_lock(baseline_mutex);
+        const auto& baseline = baselines[change.section];
+        bool changed = false;
+        for (const auto& [key, raw] : local) {
+            if (baseline.path == change.path) {
+                const auto previous_value = baseline.values.find(key);
+                if (previous_value != baseline.values.end() && previous_value->second.str == raw.str) continue;
+            }
+            change.edits.emplace(key, raw);
+            const auto existing = disk.find(key);
+            if (existing != disk.end() && existing->second.str == raw.str) continue;
+            disk.insert_or_assign(key, raw);
+            changed = true;
+        }
+        dirty |= changed;
+        return changed;
+    }
+};
+
+ExtendedSettings::Batch::Batch(const Mode mode)
+{
+    if (active && (mode == Mode::Load || active->write_lock)) return;
+    state = std::make_unique<BatchState>();
+    if (mode == Mode::Save) {
+        state->write_lock.emplace();
+        state->failed = !state->write_lock->Acquired();
+    }
+    active = state.get();
+}
+
+ExtendedSettings::Batch::~Batch()
+{
+    if (state) active = state->previous;
+}
+
+bool ExtendedSettings::Batch::Commit()
+{
+    if (!active->write_lock || active->failed) return false;
+    if (!state) return true;
+    auto& doc = state->document;
+    if (state->dirty && !doc.SaveFile(doc.location_on_disk, true)) {
+        state->failed = true;
+        return false;
+    }
+    {
+        const auto lock = std::scoped_lock(baseline_mutex);
+        for (auto& change : state->changes) {
+            auto& baseline = baselines[change.section];
+            if (baseline.path != change.path) continue;
+            for (auto& [key, raw] : change.edits) baseline.values.insert_or_assign(key, std::move(raw));
+        }
+    }
+    for (const auto& change : state->changes) {
+        if (!change.on_saved) continue;
+        SettingsDoc backup;
+        backup.SetStruct(change.name, *doc.FindSection(change.section));
+        backup.EraseKey(change.name, "_initially_enabled");
+        change.on_saved(change.name, backup);
+    }
+    state->changes.clear();
+    state->dirty = false;
+    return true;
+}
+
+void ExtendedSettings::CancelSave()
+{
+    if (active && active->write_lock) active->failed = true;
 }
 
 void ExtendedSettings::StripProfile(SettingsDoc& profile)
@@ -145,41 +293,60 @@ void ExtendedSettings::StripProfile(SettingsDoc& profile)
 
 bool ExtendedSettings::LoadProfile(SettingsDoc& profile)
 {
-    const FilePersistence::ScopedConfigLock lock;
-    if (!lock.Acquired()) return false;
+    const Batch batch(Batch::Mode::Load);
     const auto folder = profile.location_on_disk.parent_path();
     const auto root = folder.parent_path().parent_path();
     const auto path = root / filename;
-    SettingsDoc extended;
-    std::error_code ec;
-    if (!fs::exists(path, ec)) {
-        if (ec || !Import(root, profile, extended) || !extended.SaveFile(path)) return false;
-    }
-    else if (!Read(extended, path)) return false;
+    if (!active->Open(path, &profile)) return false;
+    const auto& extended = active->document;
     StripProfile(profile);
     const auto key = ProfileKey(folder);
-    for (const auto section : {"ToS", "Agent Appearance", "Game Settings", "Minimap"}) {
+    for (const auto section : profile_sections) {
         SettingsDoc::Section values;
         if (!extended.Has(section, key)) continue;
-        if (!extended.Get(section, key, values)) return false;
-        if (std::ranges::contains(private_sections, std::string_view(section))) profile.SetStruct(section, values);
+        if (!extended.Get(section, key, values)) {
+            active->failed = true;
+            return false;
+        }
+        if (std::ranges::contains(private_sections, section)) profile.SetStruct(section, values);
         else {
             for (const auto& [name, field] : profile_keys) {
-                if (name == std::string_view(section) && values.contains(field)) profile.Set(section, field, values.at(field));
+                if (name == section && values.contains(field)) profile.Set(section, field, values.at(field));
             }
         }
+    }
+    if (!active->write_lock) {
+        const auto lock = std::scoped_lock(baseline_mutex);
+        for (const auto section : profile_sections) baselines[section] = {profile.location_on_disk, {}};
+        return VisitProfile(profile, [&](const std::string_view section, const SettingsDoc::Section& values) {
+            baselines[section].values = values;
+            return true;
+        });
     }
     return true;
 }
 
 bool ExtendedSettings::SaveProfile(const SettingsDoc& profile)
 {
-    const FilePersistence::ScopedConfigLock lock;
-    if (!lock.Acquired()) return false;
+    Batch batch(Batch::Mode::Save);
     const auto folder = profile.location_on_disk.parent_path();
     const auto path = folder.parent_path().parent_path() / filename;
-    SettingsDoc extended;
-    return Read(extended, path) && StoreProfile(extended, ProfileKey(folder), profile) && extended.SaveFile(path);
+    if (!active->Open(path)) return false;
+    auto& extended = active->document;
+    const auto key = ProfileKey(folder);
+    const auto ok = VisitProfile(profile, [&](const std::string_view section, const SettingsDoc::Section& local) {
+        SettingsDoc::Section disk;
+        const auto exists = extended.Has(section, key);
+        if (exists && !extended.Get(section, key, disk)) return false;
+        auto& change = active->changes.emplace_back(section, profile.location_on_disk);
+        if (active->Merge(change, disk, local) || !exists) {
+            extended.Set(section, key, disk);
+            active->dirty = true;
+        }
+        return true;
+    });
+    if (!ok) CancelSave();
+    return batch.Commit();
 }
 
 bool ExtendedSettings::CopyProfile(const fs::path& source, const fs::path& destination)
@@ -189,7 +356,7 @@ bool ExtendedSettings::CopyProfile(const fs::path& source, const fs::path& desti
     const auto path = source.parent_path().parent_path() / filename;
     SettingsDoc extended;
     if (!Read(extended, path)) return false;
-    for (const auto section : {"ToS", "Agent Appearance", "Game Settings", "Minimap"}) {
+    for (const auto section : profile_sections) {
         SettingsDoc::Section values;
         if (extended.Has(section, ProfileKey(source)) && !extended.Get(section, ProfileKey(source), values)) return false;
         extended.Set(section, ProfileKey(destination), values);
@@ -199,12 +366,13 @@ bool ExtendedSettings::CopyProfile(const fs::path& source, const fs::path& desti
 
 bool ExtendedSettings::Load(const fs::path& plugins, const std::string_view name, SettingsDoc& settings, ToolboxIni& legacy)
 {
+    const Batch batch(Batch::Mode::Load);
     const auto feature = std::ranges::find(features, name, &Feature::name);
     const auto path = plugins.parent_path() / filename;
-    SettingsDoc extended;
     settings = {};
     legacy.Reset();
-    if (feature == std::end(features) || !Read(extended, path)) return false;
+    if (feature == std::end(features) || !active->Open(path)) return false;
+    const auto& extended = active->document;
     SettingsDoc::Section values;
     if (extended.HasSection(feature->category) && !extended.GetStruct(feature->category, values)) return false;
     if (values.erase(ini_key)) {
@@ -216,27 +384,37 @@ bool ExtendedSettings::Load(const fs::path& plugins, const std::string_view name
     values.erase("_initially_enabled");
     settings.SetStruct(name, values);
     settings.location_on_disk = path;
+    const auto lock = std::scoped_lock(baseline_mutex);
+    baselines[feature->category] = {path, std::move(values)};
     return true;
 }
 
-bool ExtendedSettings::Save(const std::string_view name, const SettingsDoc& settings)
+bool ExtendedSettings::Save(const std::string_view name, const SettingsDoc& settings, const OnSaved on_saved)
 {
+    Batch batch(Batch::Mode::Save);
     const auto feature = std::ranges::find(features, name, &Feature::name);
     const auto& path = settings.location_on_disk;
-    if (feature == std::end(features) || path.filename() != filename) return false;
+    const auto* local = settings.FindSection(name);
+    if (feature == std::end(features) || path.filename() != filename || !local) {
+        CancelSave();
+        return false;
+    }
     // Reload under the same lock as the atomic write so other features and clients keep their updates.
-    const FilePersistence::ScopedConfigLock lock;
-    SettingsDoc extended;
-    SettingsDoc::Section values;
-    if (!lock.Acquired() || !Read(extended, path) || !settings.GetStruct(name, values)) return false;
-    extended.SetStruct(feature->category, values);
-    extended.EraseKey(feature->category, ini_key);
-    return extended.SaveFile(path);
+    if (!active->Open(path)) return false;
+    auto& disk = active->document.GetOrCreateSection(feature->category);
+    auto& change = active->changes.emplace_back(feature->category, path);
+    if (active->Merge(change, disk, *local) || disk.contains(ini_key)) {
+        disk.erase(ini_key);
+        active->dirty = true;
+        change.name = feature->name;
+        change.on_saved = on_saved;
+    }
+    return batch.Commit();
 }
 
 bool ExtendedSettings::InitiallyEnabled(const fs::path& plugins, const std::string_view id)
 {
-    SettingsDoc extended;
+    const Batch batch(Batch::Mode::Load);
     auto enabled = false;
-    return Read(extended, plugins.parent_path() / filename) && extended.Get(id, "_initially_enabled", enabled) && enabled;
+    return active->Open(plugins.parent_path() / filename) && active->document.Get(id, "_initially_enabled", enabled) && enabled;
 }

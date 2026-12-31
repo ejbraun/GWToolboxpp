@@ -968,9 +968,18 @@ GwTexture Resources::GetProfessionIcon(GW::Constants::Profession p)
 {
     const auto prof_id = std::to_underlying(p);
     if (!prof_id || prof_id >= profession_cells.size()) return UnownedTexture(&empty_texture_ptr);
-    const auto prefer_dat = GameSettings::GetProfessionIconSource() == GameSettings::ProfessionIconSource::GuildWarsReforged;
-    const auto local = prefer_dat ? std::filesystem::path{} : GetPath(PROF_ICONS_PATH, std::format(L"{}.png", prof_id));
-    return GwDatModule::LoadTextureCellFromFileId(387039, profession_cells[prof_id], 64, local);
+    if (GameSettings::GetProfessionIconSource() == GameSettings::ProfessionIconSource::GuildWarsReforged)
+        return GwDatModule::LoadTextureCellFromFileId(387039, profession_cells[prof_id], 64, {});
+
+    // Only the paths are machine-wide. Holding texture handles here would prevent eviction.
+    static const auto paths = [] {
+        std::array<std::filesystem::path, profession_cells.size()> result;
+        const auto folder = GetComputerFolderPath() / PROF_ICONS_PATH;
+        for (size_t id = 1; id < result.size(); ++id)
+            result[id] = folder / std::format(L"{}.png", id);
+        return result;
+    }();
+    return GwDatModule::LoadTextureCellFromFileId(387039, profession_cells[prof_id], 64, paths[prof_id]);
 }
 
 bool Resources::GetTextureSize(IDirect3DTexture9* texture, ImVec2* out)

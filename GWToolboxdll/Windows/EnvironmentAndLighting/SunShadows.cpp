@@ -9,9 +9,10 @@
 #include <Windows/EnvironmentAndLighting/D3DResources.h>
 #include <Windows/EnvironmentAndLighting/MapModels.h>
 #include <Windows/EnvironmentAndLighting/SkyOpenness.h>
+#include <Windows/EnvironmentAndLighting/Profile.h>
 #include <Windows/EnvironmentAndLighting/SunShadows.h>
 
-#include "Shaders/sun_shadow_ps.h"
+#include <CompiledShaders/sun_shadow_ps.h>
 
 namespace {
     using namespace EnvironmentAndLighting;
@@ -72,7 +73,8 @@ namespace {
     bool active = false;
     GW::Constants::MapID map_id = static_cast<GW::Constants::MapID>(0);
     Vector3 sun, focus;
-    std::vector<Vector3> agents;
+    constexpr uint64_t kIdleMs = 3000;
+    uint64_t sun_idle = 0, character_idle = 0, light_idle = 0;
 
     std::unordered_map<IDirect3DPixelShader9*, IDirect3DPixelShader9*> unshadowed_terrain;
 
@@ -243,34 +245,54 @@ namespace {
         return map->color != nullptr;
     }
 
-    UINT CharacterSize() { return character_map.width ? character_map.width : kCharacterSize; }
+    UINT WorldSize() { return settings.high_resolution ? 4096u : settings.low_resolution ? 1024u : 2048u; }
+    UINT CharacterSize() { return settings.low_resolution ? kCharacterSize / 2 : kCharacterSize; }
+    UINT LightFaceSize() { return WorldSize() / 8; }
+
+    void ReleaseSunResources()
+    {
+        ReleaseMap(world_map);
+        ReleaseMap(character_map);
+        ReleaseMap(sway_map);
+        ReleaseMap(far_map);
+        ReleaseObject(apply_shader);
+        requested_size = 0;
+        world_valid = far_valid = character_valid = sway_valid = false;
+        world_pending = far_pending = sway_cleared = false;
+        sun_idle = character_idle = 0;
+    }
 
     bool EnsureResources(IDirect3DDevice9* device)
     {
         if (failed) return false;
-        const auto wanted = settings.high_resolution ? 4096u : 2048u;
-        if (apply_shader && requested_size == wanted) return true;
+        const auto wanted = WorldSize();
+        if (apply_shader && requested_size == wanted && (!settings.characters || character_map.color)) return true;
         if (requested_size != wanted) {
             ReleaseMap(world_map);
-            ReleaseMap(character_map);
-            ReleaseMap(sway_map);
-            ReleaseMap(far_map);
-            ReleaseObject(apply_shader);
-            world_valid = far_valid = false;
+            world_valid = false;
             world_pending = true;
+            if (sway_map.width != CharacterSize()) {
+                ReleaseMap(character_map);
+                ReleaseMap(sway_map);
+                ReleaseMap(far_map);
+                far_valid = false;
+                far_pending = true;
+            }
             requested_size = wanted;
         }
-        for (auto size = world_map.width ? world_map.width : wanted; !world_map.color && size >= 2048u; size /= 2) {
+        for (auto size = wanted; !world_map.color && size >= std::min(wanted, 2048u); size /= 2) {
             if (CreateMap(device, size, size, &world_map)) break;
             ReleaseMap(world_map);
         }
-        auto created = world_map.color && CreateMap(device, kCharacterSize, kCharacterSize, &character_map) && CreateMap(device, kCharacterSize, kCharacterSize, &sway_map);
-        if (created && !CreateMap(device, kFarSize, kFarSize, &far_map)) {
+        const auto size = CharacterSize();
+        const auto far_size = settings.low_resolution ? kFarSize / 2 : kFarSize;
+        const auto created = world_map.color && (!settings.characters || CreateMap(device, size, size, &character_map)) && CreateMap(device, size, size, &sway_map);
+        if (created && !CreateMap(device, far_size, far_size, &far_map)) {
             ReleaseMap(far_map);
         }
-        created = created && EnsurePixelShader(device, sun_shadow_ps, &apply_shader);
-        if (created) return true;
-        SunShadows::ReleaseDeviceResources();
+        if (created && EnsurePixelShader(device, sun_shadow_ps, &apply_shader)) return true;
+        ReleaseSunResources();
+        active = false;
         failed = true;
         return false;
     }
@@ -351,22 +373,29 @@ namespace {
         light_building = -1;
     }
 
+    void ReleaseLightResources()
+    {
+        ReleaseMap(light_map);
+        ReleaseMap(light_actor_map);
+        light_face = 0;
+        light_idle = 0;
+        light_actors_drawn = false;
+        ResetLightSlots();
+    }
+
     bool EnsureLightResources(IDirect3DDevice9* device)
     {
         if (light_failed) return false;
-        const auto face = settings.high_resolution ? 512u : 256u;
+        const auto face = LightFaceSize();
         if (light_face == face) return true;
-        light_face = 0;
-        for (auto& slot : light_slots) {
-            slot.valid = slot.drawn = false;
-        }
+        ReleaseMap(light_map);
+        ReleaseMap(light_actor_map);
         if (CreateMap(device, 6 * face, 8 * face, &light_map) && CreateMap(device, 6 * face, 8 * face, &light_actor_map)) {
             light_face = face;
             return true;
         }
-        ReleaseMap(light_map);
-        ReleaseMap(light_actor_map);
-        light_face = 0;
+        ReleaseLightResources();
+        light_active = false;
         light_failed = true;
         return false;
     }
@@ -374,30 +403,29 @@ namespace {
     void AssignLightSlots()
     {
         std::array<bool, kLightSlots> kept{};
-        std::vector<const PointLight*> unplaced;
+        std::array<const PointLight*, kLightSlots> unplaced{};
+        size_t count = 0;
         const auto holds = [](const LightSlot& slot, const PointLight& light) {
             const auto d = slot.position - light.position;
             return slot.used && std::abs(slot.radius - light.radius) < slot.radius * kLightRadiusMatch && Dot(d, d) < kLightMatch * kLightMatch;
         };
-        std::vector<const PointLight*> wanted;
-        for (const auto& light : shadow_lights | std::views::filter(&PointLight::fixed) | std::views::take(kLightSlots)) wanted.push_back(&light);
+
         // The sharp first slot moves to the light that matters most, unless the one there is still a close second.
-        const auto first_rank = static_cast<size_t>(std::ranges::find_if(wanted, [&](const PointLight* light) { return holds(light_slots[0], *light); }) - wanted.begin());
-        if (!wanted.empty() && first_rank >= std::min<size_t>(2, wanted.size())) {
+        const auto first_rank = static_cast<size_t>(std::ranges::find_if(shadow_lights, [&](const PointLight& light) { return holds(light_slots[0], light); }) - shadow_lights.begin());
+        if (!shadow_lights.empty() && first_rank >= std::min<size_t>(2, shadow_lights.size())) {
             for (auto& slot : light_slots) {
-                if (&slot == &light_slots[0] || holds(slot, *wanted[0])) slot.used = false;
+                if (&slot == &light_slots[0] || holds(slot, shadow_lights.front())) slot.used = false;
             }
         }
-        for (const auto* wanted_light : wanted) {
-            const auto& light = *wanted_light;
+        for (const auto& light : shadow_lights) {
             const auto found = std::ranges::find_if(light_slots, [&](const LightSlot& slot) { return holds(slot, light); });
-            if (found == light_slots.end()) unplaced.push_back(&light);
+            if (found == light_slots.end()) unplaced[count++] = &light;
             else kept[static_cast<size_t>(found - light_slots.begin())] = true;
         }
         for (size_t i = 0; i < kLightSlots; ++i) {
-            if (!kept[i]) light_slots[i].used = false;
+            if (!kept[i]) light_slots[i].used = light_slots[i].valid = light_slots[i].drawn = false;
         }
-        for (const auto light : unplaced) {
+        for (const auto light : std::span(unplaced).first(count)) {
             const auto free = std::ranges::find_if(light_slots, [](const LightSlot& slot) { return !slot.used; });
             if (free == light_slots.end()) break;
             free->position = light->position;
@@ -418,7 +446,7 @@ namespace {
 
     void DrawPosedAgents(IDirect3DDevice9* device)
     {
-        if (!settings.characters || !character_fitted || !MapModels::HasAgentPoses()) return;
+        if (!settings.characters || !character_fitted || !character_map.color || !MapModels::HasAgentPoses()) return;
         const MapDraw draw(device, character_map, .00008f);
         if (!character_valid) draw.Clear(WholeMap(character_map));
         draw.Use(WholeMap(character_map));
@@ -541,17 +569,23 @@ namespace {
     void FitCharacterView()
     {
         character_fitted = false;
-        if (agents.empty()) return;
+        const auto agents = GW::Agents::GetAgentArray();
+        if (!agents) return;
         const auto probe = MakeLightView(focus, 1.f, CharacterSize());
+        const auto reach = settings.character_distance * settings.character_distance;
         auto low_x = FLT_MAX, low_y = FLT_MAX, high_x = -FLT_MAX, high_y = -FLT_MAX;
-        for (const auto& agent : agents) {
-            const auto offset = ZUp(agent) - focus;
+        for (const auto agent : *agents) {
+            const auto living = agent ? agent->GetAsAgentLiving() : nullptr;
+            if (!living) continue;
+            const auto offset = ZUp({living->pos.x, living->pos.y, living->z}) - focus;
+            if (!(Dot(offset, offset) < reach)) continue;
             const auto x = Dot(offset, probe.right), y = Dot(offset, probe.up);
             low_x = std::min(low_x, x);
             high_x = std::max(high_x, x);
             low_y = std::min(low_y, y);
             high_y = std::max(high_y, y);
         }
+        if (low_x > high_x) return;
         const auto half = std::ceil((std::max(high_x - low_x, high_y - low_y) * .5f + 220.f) / 64.f) * 64.f;
         const auto center = focus + probe.right * ((low_x + high_x) * .5f) + probe.up * ((low_y + high_y) * .5f);
         character_view = MakeLightView(center, std::max(half, 320.f), CharacterSize());
@@ -570,12 +604,15 @@ namespace {
 namespace EnvironmentAndLighting::SunShadows {
     void BeginFrame(const ShadowSettings& next, const EnvironmentState& next_environment, const CameraBasis* camera)
     {
+        if (settings.high_resolution != next.high_resolution || settings.low_resolution != next.low_resolution) failed = light_failed = false;
+        if (!next.enabled || settings.characters != next.characters) failed = false;
+        if (!next.light_shadows) light_failed = false;
         settings = next;
         environment = next_environment;
         if (map_id != environment.map_id) {
             map_id = environment.map_id;
             world_valid = far_valid = false;
-                shadow_lights.clear();
+            shadow_lights.clear();
             ResetLightSlots();
         }
         if (drawn_roofed != SkyOpenness::IsRoofed()) {
@@ -588,32 +625,26 @@ namespace EnvironmentAndLighting::SunShadows {
         character_valid = character_fitted = light_actors_drawn = false;
         cloth_drawn = 0;
         sway_cleared = false;
-        active = settings.enabled && environment.active && camera && ShadowStrength() > .01f && sun.z > .03f;
-        light_active = settings.light_shadows && environment.active && camera && !shadow_lights.empty();
+        active = settings.enabled && !failed && environment.active && camera && ShadowStrength() > .01f && sun.z > .03f;
+        light_active = settings.light_shadows && !light_failed && environment.active && camera && !shadow_lights.empty();
         // The sky and the finish take the drawn camera even while no shadow is cast.
         drawn_camera_valid = false;
         if (camera) frame_camera = *camera;
         if (!active && !light_active) return;
         const auto game_camera = GW::CameraMgr::GetCamera();
         focus = game_camera ? ZUp({game_camera->look_at_target.x, game_camera->look_at_target.y, game_camera->look_at_target.z}) : ZUp(camera->eye);
-        agents.clear();
-        const auto agent_array = GW::Agents::GetAgentArray();
-        if (agent_array) {
-            for (const auto agent : *agent_array) {
-                const auto living = agent ? agent->GetAsAgentLiving() : nullptr;
-                if (!living) continue;
-                const Vector3 position = {living->pos.x, living->pos.y, living->z};
-                if (Dot(ZUp(position) - focus, ZUp(position) - focus) < settings.character_distance * settings.character_distance) agents.push_back(position);
-            }
-        }
         if (active) {
-            world_pending = WorldNeedsBuild() || MapModels::GetGeneration() != map_generation;
+            world_pending = requested_size != WorldSize() || (settings.characters && !character_map.color) || WorldNeedsBuild() || MapModels::GetGeneration() != map_generation;
             map_generation = MapModels::GetGeneration();
             far_pending = far_pending || FarNeedsBuild() || MapModels::GetGeneration() != far_generation;
             far_generation = MapModels::GetGeneration();
-            FitCharacterView();
+            if (settings.characters) {
+                const Profile::Sample sample(Profile::current.bounds);
+                FitCharacterView();
+            }
         }
         if (light_active) {
+            if (light_face != LightFaceSize()) ResetLightSlots();
             if (light_map_generation != MapModels::GetGeneration()) {
                 light_map_generation = MapModels::GetGeneration();
                 for (auto& slot : light_slots) slot.valid = slot.drawn = false;
@@ -769,7 +800,12 @@ namespace EnvironmentAndLighting::SunShadows {
 
     void PrepareLightShadows(IDirect3DDevice9* device, const PointLight* lights, const size_t count)
     {
-        shadow_lights.assign(lights, lights + count);
+        shadow_lights.clear();
+        if (settings.light_shadows) {
+            for (size_t i = 0; i < count && shadow_lights.size() < kLightSlots; ++i) {
+                if (lights[i].fixed) shadow_lights.push_back(lights[i]);
+            }
+        }
         if (!light_active || !light_face) return;
         DrawPosedLightActors(device);
         BindTexture(device, 1, light_map.texture, D3DTEXF_POINT);
@@ -798,21 +834,34 @@ namespace EnvironmentAndLighting::SunShadows {
         return false;
     }
 
+    void ReleaseInactiveMaps()
+    {
+        if (!world_map.color && !light_face) return;
+        const auto now = GetTickCount64();
+        const auto expired = [now](const bool needed, uint64_t& since) {
+            if (needed) since = 0;
+            else if (!since) since = now;
+            return since && now - since >= kIdleMs;
+        };
+        if (world_map.color && expired(active, sun_idle)) ReleaseSunResources();
+        if (character_map.color && expired(active && settings.characters, character_idle)) ReleaseMap(character_map);
+        if (light_face && expired(light_active, light_idle)) ReleaseLightResources();
+    }
+
+    unsigned DepthMiB()
+    {
+        unsigned pixels = 0;
+        for (const auto map : {&world_map, &character_map, &sway_map, &far_map, &light_map, &light_actor_map}) pixels += map->width * map->height;
+        return pixels / (1024 * 1024 / 4);
+    }
+
     void ReleaseDeviceResources()
     {
-        ReleaseMap(world_map);
-        ReleaseMap(character_map);
-        ReleaseMap(sway_map);
-        ReleaseMap(far_map);
-        ReleaseMap(light_map);
-        ReleaseMap(light_actor_map);
-        light_face = 0;
-        ResetLightSlots();
+        ReleaseSunResources();
+        ReleaseLightResources();
         CasterCache::ReleaseDeviceResources();
         MapModels::ReleaseDeviceResources();
-        ReleaseObject(apply_shader);
-        requested_size = 0;
-        world_valid = character_valid = far_valid = false;
+        failed = light_failed = false;
     }
 
     bool Prepare(IDirect3DDevice9* device) { return (!active || EnsureResources(device)) && (!light_active || EnsureLightResources(device)); }
@@ -827,7 +876,6 @@ namespace EnvironmentAndLighting::SunShadows {
         unshadowed_terrain.clear();
         CasterCache::Release();
         MapModels::Release();
-        failed = light_failed = false;
         active = light_active = false;
         shadow_lights.clear();
         map_id = static_cast<GW::Constants::MapID>(0);
@@ -849,5 +897,5 @@ namespace EnvironmentAndLighting::SunShadows {
         return true;
     }
 
-    size_t GetLightShadowCount() { return static_cast<size_t>(std::ranges::count_if(light_slots, &LightSlot::valid)); }
+    size_t GetLightShadowCount() { return light_active ? static_cast<size_t>(std::ranges::count_if(light_slots, &LightSlot::valid)) : 0; }
 } // namespace EnvironmentAndLighting::SunShadows

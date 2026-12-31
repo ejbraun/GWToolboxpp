@@ -13,10 +13,11 @@
 #include <Modules/GwDatModule.h>
 #include <Utils/ArenaNetFileParser.h>
 #include <Windows/EnvironmentAndLighting/D3DResources.h>
+#include <Windows/EnvironmentAndLighting/Profile.h>
 #include <Windows/EnvironmentAndLighting/MapModels.h>
 #include <Windows/EnvironmentAndLighting/LightingMaps.h>
 
-#include "Shaders/map_sway_vs.h"
+#include <CompiledShaders/map_sway_vs.h>
 
 namespace {
     using namespace EnvironmentAndLighting;
@@ -227,7 +228,8 @@ namespace {
     std::vector<Geometry> geometries;
     std::unordered_map<const GW::ModelGeometry*, size_t> geometry_index;
     std::vector<Instance> instances, next_instances;
-    std::vector<GwTexture> pending_cutouts;
+    // Each completion handle owns the same cache entry as its texture slot.
+    std::unordered_map<IDirect3DTexture9**, std::shared_ptr<const std::atomic_bool>> pending_cutouts;
     std::unordered_map<uint32_t, Owner> owners, next_owners;
     std::vector<std::vector<size_t>> instances_of_geometry;
     std::vector<size_t> animated_instances;
@@ -383,10 +385,10 @@ namespace {
         agent_glows.clear();
         map_glows.clear();
         lamp_geometries.clear();
-        for (auto& [key, copy] : blit_copies) ReleaseObject(copy);
-        blit_copies.clear();
         agent_posed_frame.clear();
         posed_agents.clear();
+        for (auto& [key, copy] : blit_copies) ReleaseObject(copy);
+        blit_copies.clear();
         posed_agents_frame = 0;
         flame_shapes.clear();
         pending_cutouts.clear();
@@ -453,10 +455,12 @@ namespace {
         if (texture >= geometry.texture_count || !geometry.texture_files) return nullptr;
         const auto file = geometry.texture_files[texture];
         const auto file_id = file ? ArenaNetFileParser::FileHashToFileId(file) : 0;
-        return file_id ? GwDatModule::LoadAlphaTextureFromFileId(file_id, kMaxCutoutSize) : nullptr;
+        if (!file_id) return nullptr;
+        std::shared_ptr<const std::atomic_bool> completion;
+        auto cutout = GwDatModule::LoadAlphaTextureFromFileId(file_id, kMaxCutoutSize, &completion);
+        if (completion) pending_cutouts.try_emplace(cutout.get(), std::move(completion));
+        return cutout;
     }
-
-    GwTexture StageTexture(const GW::ModelGeometry& geometry, const uint32_t stage) { return TextureFile(geometry, geometry.stage_fields[GW::ModelStageField::Texture][stage]); }
 
     uint32_t StageTextureFile(const GW::ModelGeometry& geometry, const uint32_t stage)
     {
@@ -481,7 +485,7 @@ namespace {
         if (!geometry.stage_count) return ShaderMaterialTexture(geometry, material);
         uint32_t stage = 0;
         if (!FirstStage(geometry, material, &stage) || std::ranges::find(kCutoutOps, geometry.stage_fields[GW::ModelStageField::Op][stage]) == std::end(kCutoutOps)) return nullptr;
-        return StageTexture(geometry, stage);
+        return TextureFile(geometry, geometry.stage_fields[GW::ModelStageField::Texture][stage]);
     }
 
     bool ReadMesh(const GW::GrGeosetData& mesh, std::vector<CasterVertex>* vertices, std::vector<uint32_t>* groups)
@@ -821,7 +825,6 @@ namespace {
             low = {std::min(low.x, shared->second.low.x), std::min(low.y, shared->second.low.y), std::min(low.z, shared->second.low.z)};
             high = {std::max(high.x, shared->second.high.x), std::max(high.y, shared->second.high.y), std::max(high.z, shared->second.high.z)};
             submesh.cutout = (mesh->fvf >> 8) & 0xf ? FindCutout(*source, source->render_records[i]->material) : nullptr;
-            if (submesh.cutout && !*submesh.cutout) pending_cutouts.push_back(submesh.cutout);
         }
         if (low.x > high.x) return SIZE_MAX;
         geometry.center = (low + high) * .5f;
@@ -1152,7 +1155,7 @@ namespace {
                     const auto blit_id = geometry.stage_fields[GW::ModelStageField::Blit] ? geometry.stage_fields[GW::ModelStageField::Blit][stage] : GW::ModelStageField::NoBlit;
                     named = blit_id >= std::size(model.blit_textures);
                     texture_file = named ? StageTextureFile(geometry, stage) : 0;
-                    file_texture = named && !mesh->glows && mesh->cutout_reference > 0.f ? StageTexture(geometry, stage) : nullptr;
+                    file_texture = texture_file && !mesh->glows && mesh->cutout_reference > 0.f ? GwDatModule::LoadAlphaTextureFromFileId(texture_file, kMaxCutoutSize) : nullptr;
                     blit = named ? nullptr : BlitTexture(model, blit_id);
                 }
             }
@@ -1373,9 +1376,16 @@ namespace EnvironmentAndLighting::MapModels {
         ++frame;
         if (++frames_since_agents >= kAgentCheckFrames) {
             frames_since_agents = 0;
+            const Profile::Sample sample(Profile::current.refresh);
             RefreshAgents();
         }
-        if (std::erase_if(pending_cutouts, [](const GwTexture& texture) { return *texture != nullptr; })) ++generation;
+        bool ready = false;
+        std::erase_if(pending_cutouts, [&](const auto& entry) {
+            if (!entry.second->load()) return false;
+            if (*entry.first) ready = true;
+            return true;
+        });
+        if (ready) ++generation;
         ++frames_since_refresh;
         if (++frames_since_check < kCheckFrames) return;
         frames_since_check = 0;
@@ -1463,17 +1473,36 @@ namespace EnvironmentAndLighting::MapModels {
             meshes.swap(released_meshes);
             textures.swap(released_textures);
         }
-        for (const auto texture : textures) {
-            const auto copy = blit_copies.find(texture);
-            if (copy == blit_copies.end()) continue;
-            for (auto& mesh : agent_meshes | std::views::values) {
-                if (mesh.cutout.get() != &copy->second) continue;
-                mesh.cutout.reset();
-                mesh.cutout_released = true;
-                for (auto& part : mesh.parts) part.submesh.cutout.reset();
+        if (!textures.empty()) {
+            std::unordered_set<IDirect3DTexture9**> retired;
+            for (const auto texture : textures) {
+                const auto copy = blit_copies.find(texture);
+                if (copy != blit_copies.end() && copy->second) retired.insert(&copy->second);
             }
-            ReleaseObject(copy->second);
-            blit_copies.erase(copy);
+            if (!retired.empty()) {
+                const auto single = retired.size() == 1 ? *retired.begin() : nullptr;
+                const auto invalid = [&](const GwTexture& slot) {
+                    return single ? slot.get() == single : slot && retired.contains(slot.get());
+                };
+                for (auto& mesh : agent_meshes | std::views::values) {
+                    if (!invalid(mesh.cutout)) continue;
+                    mesh.cutout.reset();
+                    mesh.cutout_released = true;
+                    for (auto& part : mesh.parts) part.submesh.cutout.reset();
+                }
+                // A pose can be reused for several shadow passes in the same frame.
+                for (auto& agent : posed_agents) {
+                    for (auto& part : agent.parts) {
+                        if (invalid(part.submesh.cutout)) part.submesh.cutout.reset();
+                    }
+                }
+            }
+            for (const auto texture : textures) {
+                const auto copy = blit_copies.find(texture);
+                if (copy == blit_copies.end()) continue;
+                ReleaseObject(copy->second);
+                blit_copies.erase(copy);
+            }
         }
         for (const auto mesh : meshes) {
             submesh_by_data.erase(mesh);

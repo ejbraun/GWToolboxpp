@@ -23,8 +23,8 @@
 #include <GWCA/Managers/CameraMgr.h>
 #include <GWCA/Managers/RenderMgr.h>
 
-#include <Widgets/Minimap/Shaders/game_world_renderer_vs.h>
-#include <Widgets/Minimap/Shaders/game_world_renderer_dotted_ps.h>
+#include <CompiledShaders/game_world_renderer_vs.h>
+#include <CompiledShaders/game_world_renderer_dotted_ps.h>
 #include <mapbox_earcut.h>
 
 namespace {

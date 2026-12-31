@@ -417,17 +417,11 @@ namespace {
         return entries;
     }
 
-    std::string SerializeRule(const RuleSettings& rule)
-    {
-        const auto buffer = glz::write<SizeOptimisedJson{}>(rule);
-        return buffer ? *buffer : std::string{};
-    }
-
     bool IsDraftDirty()
     {
         if (!rule_draft) return false;
-        if (bulk_snapshot) return SerializeRule(*rule_draft) != SerializeRule(*bulk_snapshot);
-        return rule_draft->source && SerializeRule(*rule_draft) != SerializeRule(*rule_draft->source);
+        if (bulk_snapshot) return *rule_draft != *bulk_snapshot;
+        return rule_draft->source && *rule_draft != *rule_draft->source;
     }
 
     enum class BulkField { Active, Group, Layer, StopProcessing, Selectable, Colour, NameTagColour, BorderColour, BorderThickness, Shape, Scale, Brightness };
@@ -488,11 +482,10 @@ namespace {
     std::vector<BulkField> ChangedBulkFields(const RuleSettings& before, const RuleSettings& after)
     {
         std::vector<BulkField> changed;
-        const auto before_json = SerializeRule(before);
         for (const auto field : bulk_fields) {
             RuleSettings applied = before;
             CopyBulkField(field, after, applied);
-            if (SerializeRule(applied) != before_json) changed.push_back(field);
+            if (applied != before) changed.push_back(field);
         }
         return changed;
     }
@@ -993,8 +986,6 @@ void AppendRules(std::vector<RuleSettings> saved, const std::vector<AgentAppeara
     for (const auto& settings : saved) custom_agents.push_back(new CustomAgent(settings));
 }
 
-constexpr SizeOptimisedJson rule_file_opts{{.error_on_unknown_keys = false}};
-
 std::vector<RuleSettings> CurrentRules()
 {
     std::vector<RuleSettings> entries;
@@ -1008,13 +999,13 @@ bool ReadRuleFile(const std::filesystem::path& path, std::vector<RuleSettings>& 
     std::ifstream file(path, std::ios::binary);
     if (!file) return false;
     const std::string buffer{std::istreambuf_iterator(file), {}};
-    return !glz::read<rule_file_opts>(saved, buffer) && !glz::read<rule_file_opts>(legacy, buffer);
+    return !glz::read<lenient_json_opts>(saved, buffer) && !glz::read<lenient_json_opts>(legacy, buffer);
 }
 
 bool WriteRuleFile(const std::filesystem::path& path, const std::vector<RuleSettings>& entries)
 {
     std::string buffer;
-    if (glz::write<SizeOptimisedJson{{.prettify = true}}>(entries, buffer)) return false;
+    if (glz::write<pretty_json_opts>(entries, buffer)) return false;
     std::ofstream file(path, std::ios::binary | std::ios::trunc);
     if (!file) return false;
     file.write(buffer.data(), static_cast<std::streamsize>(buffer.size()));

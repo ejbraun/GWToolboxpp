@@ -55,6 +55,12 @@ namespace GwTextureCache {
         uint32_t failed = 0;
         uint32_t alpha = 0;
         uint64_t bytes = 0;
+        uint64_t requests = 0;
+        uint64_t misses = 0;
+        uint64_t evicted = 0;
+        uint64_t evicted_bytes = 0;
+        uint64_t legacy_calls = 0;
+        size_t legacy_pins = 0;
     };
 
     struct Caller {
@@ -74,6 +80,7 @@ namespace GwTextureCache {
         std::map<std::string, Caller, std::less<>> legacy_callers;
         uint64_t legacy_calls = 0;
         uint64_t requests = 0;
+        uint64_t misses = 0;
         uint64_t evicted = 0;
         uint64_t evicted_bytes = 0;
 
@@ -81,7 +88,10 @@ namespace GwTextureCache {
         {
             ++requests;
             auto& image = map[key];
-            if (!image) image = std::make_shared<GwImg>();
+            if (!image) {
+                image = std::make_shared<GwImg>();
+                ++misses;
+            }
             image->m_last_used = now;
             return image;
         }
@@ -125,6 +135,12 @@ namespace GwTextureCache {
         Stats Inspect()
         {
             Stats stats;
+            stats.requests = requests;
+            stats.misses = misses;
+            stats.evicted = evicted;
+            stats.evicted_bytes = evicted_bytes;
+            stats.legacy_calls = legacy_calls;
+            stats.legacy_pins = legacy_images.size();
             ForEachMap([&](const auto& map) {
                 for (const auto& entry : map) {
                     const auto& img = entry.second;

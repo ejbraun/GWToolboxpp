@@ -83,17 +83,12 @@ namespace {
             return false;
         }
         if (!file_exists) return false;
-        std::ifstream file(path, std::ios::binary);
-        if (!file) {
-            error = std::format("Unable to open '{}'", path.string());
-            return false;
-        }
-        const std::string buffer{std::istreambuf_iterator(file), {}};
-        auto staged = value;
-        if (!file.good() && !file.eof()) {
+        std::string buffer;
+        if (!FilePersistence::ReadFileBytes(path, buffer)) {
             error = std::format("Unable to read '{}'", path.string());
             return false;
         }
+        auto staged = value;
         if (glz::read<glz::opts{.error_on_unknown_keys = false}>(staged, buffer)) {
             error = std::format("Unable to parse '{}'", path.string());
             return false;
@@ -116,7 +111,7 @@ namespace {
             error = config_lock.Error();
             return false;
         }
-        return FilePersistence::AtomicWrite(path, buffer, error);
+        return FilePersistence::WriteIfChanged(path, buffer, error);
     }
 
     ToolboxTheme::ThemeSettings ThemeFromStyle(const ImGuiStyle& style, const float font_scale)

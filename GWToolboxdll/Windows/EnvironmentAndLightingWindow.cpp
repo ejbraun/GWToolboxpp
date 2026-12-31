@@ -1,4 +1,5 @@
 #include "stdafx.h"
+#include <GWToolbox.h>
 #include <Timer.h>
 
 #include <GWCA/Managers/RenderMgr.h>
@@ -9,6 +10,7 @@
 #include <Windows/EnvironmentAndLighting/FlameLights.h>
 #include <Windows/EnvironmentAndLighting/GameSky.h>
 #include <Windows/EnvironmentAndLighting/MapModels.h>
+#include <Windows/EnvironmentAndLighting/Profile.h>
 #include <Windows/EnvironmentAndLighting/SceneRenderer.h>
 #include <Windows/EnvironmentAndLighting/SkyTextures.h>
 #include <Windows/EnvironmentAndLightingWindow.h>
@@ -87,6 +89,7 @@ namespace {
         add("character_shadow_distance", shadows.character_distance);
         add("replace_game_shadows", shadows.replace_native);
         add("high_resolution_shadows", shadows.high_resolution);
+        add("low_resolution_shadows", shadows.low_resolution);
         add("spell_lights", lights.effects);
         add("glow_lights", lights.glowing);
         add("light_glow", lights.glow);
@@ -123,6 +126,7 @@ namespace {
         lights.highlights = std::clamp(lights.highlights, 0.f, 2.f);
         lights.max_lights = std::clamp(lights.max_lights, 1, static_cast<int>(kMaxPointLights));
         lights.distance = std::clamp(lights.distance, 1000.f, 10000.f);
+        if (shadows.high_resolution) shadows.low_resolution = false;
         shadows.strength = std::clamp(shadows.strength, 0.f, 1.f);
         shadows.shade_tint = std::clamp(shadows.shade_tint, 0.f, 1.f);
         shadows.contact_hardening = std::clamp(shadows.contact_hardening, 0.f, 2.f);
@@ -227,6 +231,7 @@ namespace {
         bool character_shadows;
         int lights_at_once;
         bool light_shadows;
+        bool low_resolution_shadows = false;
     };
 
     constexpr PerformanceProfile kProfiles[] = {
@@ -234,12 +239,13 @@ namespace {
         {"Balanced", "2048 shadows, 2400 shadow distance, 12 lights with shadows.", false, 2400.f, true, 12, true},
         {"Smooth", "2048 shadows, 1800 shadow distance, 8 lights with shadows.", false, 1800.f, true, 8, true},
         {"Speed", "2048 shadows, 1400 shadow distance, game character shadows, 4 lights without shadows.", false, 1400.f, false, 4, false},
+        {"Economy", "1024 shadows, 1400 shadow distance, game character shadows, 4 lights without shadows.", false, 1400.f, false, 4, false, true},
     };
 
     bool UsesProfile(const PerformanceProfile& profile)
     {
         return shadows.high_resolution == profile.high_resolution_shadows && shadows.distance == profile.shadow_distance && shadows.characters == profile.character_shadows &&
-               lights.max_lights == profile.lights_at_once && shadows.light_shadows == profile.light_shadows;
+               lights.max_lights == profile.lights_at_once && shadows.light_shadows == profile.light_shadows && shadows.low_resolution == profile.low_resolution_shadows;
     }
 
     void DrawPerformance()
@@ -249,6 +255,7 @@ namespace {
         for (const auto& profile : kProfiles) {
             if (ImGui::Selectable(profile.name, &profile == active)) {
                 shadows.high_resolution = profile.high_resolution_shadows;
+                shadows.low_resolution = profile.low_resolution_shadows;
                 shadows.distance = profile.shadow_distance;
                 shadows.characters = profile.character_shadows;
                 lights.max_lights = profile.lights_at_once;
@@ -418,8 +425,14 @@ namespace {
         ImGui::ShowHelp("How far from the camera characters get detailed shadows. Further reaches more characters,\nbut their shadows get softer and cost a little more to draw.");
         ImGui::EndDisabled();
         ImGui::Checkbox("Replace the game's own shadows", &shadows.replace_native);
-        ImGui::Checkbox("High-resolution shadows", &shadows.high_resolution);
         ImGui::EndDisabled();
+        auto resolution = shadows.high_resolution ? 2 : shadows.low_resolution ? 0 : 1;
+        if (ImGui::Combo("Shadow resolution", &resolution, "Low (1024)\0Standard (2048)\0High (4096)\0")) {
+            shadows.high_resolution = resolution == 2;
+            shadows.low_resolution = resolution == 0;
+        }
+        ImGui::ShowHelp("Controls sun, moon and point-light shadow maps. Lower resolutions use less graphics memory and soften edges.");
+        if (SceneRenderer::IsEnabled()) ImGui::TextColored(kMuted, "Shadow depth textures (estimated) %u MiB", SunShadows::DepthMiB());
         if (shadows.enabled && IsRendering()) {
             ImGui::TextColored(kMuted, "Map models casting shadows: %zu", MapModels::GetInstanceCount());
         }
@@ -491,6 +504,8 @@ void EnvironmentAndLightingWindow::OnDeviceReset(IDirect3DDevice9* device) { Sce
 
 void EnvironmentAndLightingWindow::Draw(IDirect3DDevice9*)
 {
+    // Draw runs on the render thread under the module lock, between updates and outside native draws.
+    Profile::BeginFrame(SceneRenderer::IsEnabled() && GWToolbox::IsProfilingEnabled());
     if (!visible) return;
     ImGui::SetNextWindowSize({520.f, 480.f}, ImGuiCond_FirstUseEver);
     if (ImGui::Begin(Name(), GetVisiblePtr(), GetWinFlags())) {
@@ -517,6 +532,12 @@ void EnvironmentAndLightingWindow::Draw(IDirect3DDevice9*)
         ImGui::PushItemWidth(ImGui::GetContentRegionAvail().x * .55f);
         advanced ? DrawAdvancedPages() : DrawNormalPage();
         ImGui::PopItemWidth();
+        if (const auto& stats = Profile::last; Profile::enabled && stats.frames) {
+            ImGui::Separator();
+            ImGui::Text("Draw state   %.0f groups/frame, %.2f us/group (%u samples)", static_cast<double>(stats.state.calls) / stats.frames, stats.state.MeanUs(), stats.state.samples);
+            ImGui::ShowHelp("CPU time to read eight render states, sampled once per 64 groups over the last second. Includes timer overhead. Excludes drawing and GPU execution.");
+            ImGui::Text("Agent refresh   %.1f us/call    Shadow fit   %.1f us/call", stats.refresh.MeanUs(), stats.bounds.MeanUs());
+        }
         ImGui::Separator();
         EventLog.Draw("Log");
     }

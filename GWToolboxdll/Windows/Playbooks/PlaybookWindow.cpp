@@ -223,12 +223,31 @@ namespace {
         dl->AddImageQuad(texture, pa, pb, pc, pc, a.uv, b.uv, c.uv, c.uv);
     }
 
+    struct Preview {
+        PlaybookFile::Card shape;
+        std::optional<PlaybookGeometry::CardMesh> mesh;
+
+        PlaybookGeometry::CardMesh& Get(const PlaybookFile::Card& card)
+        {
+            // Dragging and undo can edit a card while the saved library revision stays unchanged.
+            const auto geometry = [](auto& c) {
+                return std::tie(c.kind, c.location, c.radius, c.thickness, c.filled, c.direction, c.arrow_size, c.arrow_spacing, c.points);
+            };
+            if (!mesh || geometry(shape) != geometry(card)) {
+                geometry(shape) = geometry(card);
+                mesh.emplace(card);
+            }
+            return *mesh;
+        }
+    };
+
     struct Editor {
         size_t id = 0;
         std::string file_name;
         bool is_new = false;
         uint32_t new_map_id = 0;
         PlaybookFile::Playbook playbook;
+        std::vector<Preview> previews;
         std::string error_text;
         bool loaded = false;
         std::optional<size_t> selected;
@@ -603,6 +622,7 @@ namespace {
         constexpr ImU32 marker_color = IM_COL32(255, 200, 60, 230);
         constexpr ImU32 selected_color = IM_COL32(255, 90, 60, 255);
         constexpr ImU32 label_color = IM_COL32(255, 255, 255, 255);
+        previews.resize(playbook.cards.size());
         for (size_t i = 0; i < playbook.cards.size(); i++) {
             const auto& card = playbook.cards[i];
             const bool is_selected = selected == i;
@@ -616,10 +636,10 @@ namespace {
                 dl->AddText(ImVec2(center.x + 6.f, center.y - 6.f), label_color, card.name.c_str());
                 continue;
             }
-            for (const auto& triangle : PlaybookGeometry::BuildCardTriangles(card, view.zoom > 0.f ? 1.f / view.zoom : 0.f)) {
+            previews[i].Get(card).DrawTriangles(PlaybookGeometry::CardMesh::View::Editor, view.zoom > 0.f ? 1.f / view.zoom : 0.f, [&](const auto& triangle) {
                 dl->AddTriangleFilled(view.ToScreen(triangle.corners[0].x, triangle.corners[0].y), view.ToScreen(triangle.corners[1].x, triangle.corners[1].y),
                                       view.ToScreen(triangle.corners[2].x, triangle.corners[2].y), tint(card.color));
-            }
+            });
             if (is_selected && (card.kind == PlaybookFile::EntryKind::line || card.kind == PlaybookFile::EntryKind::polygon)) {
                 for (const auto& corner : card.points) {
                     dl->AddCircleFilled(view.ToScreen(corner.x, corner.y), 4.f, selected_color);

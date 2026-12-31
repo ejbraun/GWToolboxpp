@@ -1,12 +1,9 @@
 #pragma once
 
 #include <ToolboxUIPlugin.h>
+#include "PartyOrder.h"
 
 #include <GWCA/Utilities/Hook.h>
-
-namespace GW {
-    struct PartyInfo;
-}
 
 class PartyReorder final : public ToolboxUIPlugin {
 public:
@@ -14,12 +11,15 @@ public:
         uint8_t primary = 0;
         uint8_t secondary = 0;
         std::string label;
+        bool operator==(const ProfessionSlot&) const = default;
     };
 
     struct Sequence {
         std::string name;
         std::vector<uint32_t> map_ids;
         std::vector<ProfessionSlot> slots;
+        bool underworld = false;
+        bool operator==(const Sequence&) const = default;
     };
 
     PartyReorder();
@@ -37,56 +37,44 @@ public:
     void SaveSettings(const wchar_t* folder) override;
 
 private:
-    struct Member {
-        uint32_t login_number = 0;
-        uint8_t primary = 0;
-        uint8_t secondary = 0;
-        std::wstring name;
-    };
+    using Member = PartyOrder::Member;
 
-    enum class ReorderState : uint8_t {
-        Idle,
-        Kicking,
-        Inviting,
-        Complete,
-        Failed,
+    struct Preview {
+        Sequence sequence;
+        std::vector<Member> members;
+        PartyOrder::Plan plan;
+        PartyOrder::Schedule schedule;
+        uint32_t map_id = 0;
+        uint32_t party_id = 0;
     };
 
     static void ChatCommand(GW::HookStatus* status, const wchar_t* command, int argc, const LPWSTR* argv);
     static std::vector<Sequence> DefaultSequences();
     void StartBestSequence(const std::wstring& requested_name = {});
-    void StartReorder(size_t sequence_index, bool ignore_map = false);
+    void PreviewSequence(size_t sequence_index, bool ignore_map = false);
+    void DrawPreview();
     void CancelReorder(const std::string& reason);
     void AdvanceReorder();
     void UpdateNotifications();
     void SetStatus(std::string status, bool error = false);
-    [[nodiscard]] std::vector<Member> PartyMembers() const;
-    [[nodiscard]] std::optional<std::vector<Member>> AssignSlots(const Sequence& sequence) const;
-    [[nodiscard]] bool AssignSlotsRecursive(
-        const Sequence& sequence,
-        const std::vector<Member>& candidates,
-        size_t slot_index,
-        std::vector<bool>& used,
-        std::vector<Member>& result) const;
+    [[nodiscard]] static std::vector<Member> PartyMembers();
+    [[nodiscard]] static std::optional<PartyOrder::Plan> AssignSlots(const Sequence& sequence, const std::vector<Member>& members);
     [[nodiscard]] bool IsSequenceForCurrentMap(const Sequence& sequence) const;
     [[nodiscard]] bool IsPartyReady(std::vector<std::string>* available = nullptr) const;
-    [[nodiscard]] bool IsMemberInParty(uint32_t login_number) const;
-    [[nodiscard]] bool HasExpectedOrder() const;
-    [[nodiscard]] bool IsReordering() const;
+    [[nodiscard]] bool IsReordering() const { return running_; }
 
     static PartyReorder* active_instance_;
 
-    GW::HookEntry invite_response_hook_;
     GW::HookEntry chat_command_hook_;
     std::vector<Sequence> sequences_;
-    std::vector<Member> reorder_members_;
+    std::optional<Preview> preview_;
     size_t selected_sequence_ = 0;
     size_t reorder_index_ = 0;
-    ReorderState reorder_state_ = ReorderState::Idle;
+    bool running_ = false;
     bool operation_pending_ = false;
     std::chrono::steady_clock::time_point operation_started_;
     std::chrono::steady_clock::time_point next_action_at_;
-    uint32_t reorder_map_id_ = 0;
+    std::chrono::steady_clock::time_point next_notification_at_;
     std::string status_ = "Idle";
     bool status_is_error_ = false;
     bool terminating_ = false;

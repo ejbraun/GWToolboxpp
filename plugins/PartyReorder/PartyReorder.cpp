@@ -1,6 +1,8 @@
 #include "PartyReorder.h"
 
 #include <PluginUtils.h>
+#include <Modules/PartyWindowModule.h>
+#include <Utils/GuiUtils.h>
 
 #include <GWCA/Constants/Constants.h>
 #include <GWCA/GameEntities/Map.h>
@@ -8,22 +10,11 @@
 #include <GWCA/GameEntities/Player.h>
 #include <GWCA/Managers/AgentMgr.h>
 #include <GWCA/Managers/ChatMgr.h>
-#include <GWCA/Managers/GameThreadMgr.h>
 #include <GWCA/Managers/MapMgr.h>
 #include <GWCA/Managers/PartyMgr.h>
 #include <GWCA/Managers/PlayerMgr.h>
-#include <GWCA/Managers/StoCMgr.h>
-#include <GWCA/Packets/StoC.h>
 
 #include <cstring>
-
-#ifndef DBBOX_BUILD
-DLLAPI ToolboxPlugin* ToolboxPluginInstance()
-{
-    static PartyReorder instance;
-    return &instance;
-}
-#endif
 
 PartyReorder* PartyReorder::active_instance_ = nullptr;
 
@@ -90,6 +81,11 @@ namespace {
         return changed;
     }
 
+    PartyReorder::ProfessionSlot Slot(const GW::Constants::Profession primary, const GW::Constants::Profession secondary, const char* label)
+    {
+        return {static_cast<uint8_t>(primary), static_cast<uint8_t>(secondary), label};
+    }
+
     std::string SlotText(const PartyReorder::ProfessionSlot& slot)
     {
         auto value = std::string(ProfessionName(slot.primary));
@@ -118,59 +114,42 @@ PartyReorder::PartyReorder()
 std::vector<PartyReorder::Sequence> PartyReorder::DefaultSequences()
 {
     using P = GW::Constants::Profession;
-    const auto slot = [](const P primary, const P secondary, const char* label) {
-        return ProfessionSlot{
-            static_cast<uint8_t>(primary),
-            static_cast<uint8_t>(secondary),
-            label,
-        };
-    };
     return {
-        {"BogSC", {0x27e}, {slot(P::Assassin, P::Warrior, "Tank")}},
+        {"BogSC", {0x27e}, {Slot(P::Assassin, P::Warrior, "Tank")}},
         {"DoA", {0x1da}, {
-            slot(P::Assassin, P::Warrior, "Main Tank"),
-            slot(P::Mesmer, P::Paragon, "VoR"),
-            slot(P::Mesmer, P::None, ""),
-            slot(P::Mesmer, P::None, ""),
-            slot(P::Mesmer, P::Ritualist, "MLK"),
-            slot(P::Monk, P::Ranger, "UA"),
-            slot(P::Elementalist, P::Monk, "Emo"),
+            Slot(P::Assassin, P::Warrior, "Main Tank"),
+            Slot(P::Mesmer, P::Paragon, "VoR"),
+            Slot(P::Mesmer, P::None, ""),
+            Slot(P::Mesmer, P::None, ""),
+            Slot(P::Mesmer, P::Ritualist, "MLK"),
+            Slot(P::Monk, P::Ranger, "UA"),
+            Slot(P::Elementalist, P::Monk, "Emo"),
         }},
         {"DoA IT", {0x1da}, {
-            slot(P::Assassin, P::Warrior, "Main Tank"),
-            slot(P::Mesmer, P::Paragon, "VoR"),
-            slot(P::Mesmer, P::None, ""),
-            slot(P::Mesmer, P::None, ""),
-            slot(P::Mesmer, P::Ritualist, "MLK"),
-            slot(P::Mesmer, P::Monk, "Memo"),
-            slot(P::Elementalist, P::Monk, "Emo"),
+            Slot(P::Assassin, P::Warrior, "Main Tank"),
+            Slot(P::Mesmer, P::Paragon, "VoR"),
+            Slot(P::Mesmer, P::None, ""),
+            Slot(P::Mesmer, P::None, ""),
+            Slot(P::Mesmer, P::Ritualist, "MLK"),
+            Slot(P::Mesmer, P::Monk, "Memo"),
+            Slot(P::Elementalist, P::Monk, "Emo"),
         }},
-        {"KathSC", {0x288}, {slot(P::Assassin, P::Necromancer, "Gater")}},
+        {"KathSC", {0x288}, {Slot(P::Assassin, P::Necromancer, "Gater")}},
         {"RragarSC", {0x288}, {
-            slot(P::Assassin, P::None, "Gater"),
-            slot(P::Assassin, P::Elementalist, "Tank"),
+            Slot(P::Assassin, P::None, "Gater"),
+            Slot(P::Assassin, P::Elementalist, "Tank"),
         }},
         {"SooSC", {0x270}, {
-            slot(P::Assassin, P::Necromancer, "Gater"),
-            slot(P::Assassin, P::Paragon, "Tank"),
+            Slot(P::Assassin, P::Necromancer, "Gater"),
+            Slot(P::Assassin, P::Paragon, "Tank"),
         }},
         {"SooSC with Rit", {0x270}, {
-            slot(P::Dervish, P::None, "Derv"),
-            slot(P::Ritualist, P::Ranger, "Rit"),
-            slot(P::Assassin, P::Necromancer, "Gater"),
-            slot(P::Assassin, P::Paragon, "Tank"),
+            Slot(P::Dervish, P::None, "Derv"),
+            Slot(P::Ritualist, P::Ranger, "Rit"),
+            Slot(P::Assassin, P::Necromancer, "Gater"),
+            Slot(P::Assassin, P::Paragon, "Tank"),
         }},
-        {"UWSC", {0x8a, 0x359, 0x189, 0x11c}, {
-            slot(P::Mesmer, P::Ranger, "Spiker"),
-            slot(P::Ritualist, P::Ranger, "SoS"),
-            slot(P::Mesmer, P::Assassin, "LT"),
-            slot(P::Elementalist, P::Monk, "Emo"),
-        }},
-        {"UWSC 6-man", {0x8a, 0x359, 0x189, 0x11c}, {
-            slot(P::Dervish, P::Ranger, "Derv DB"),
-            slot(P::Mesmer, P::Elementalist, "Solo LT"),
-            slot(P::Elementalist, P::Monk, "Emo"),
-        }},
+        {"UWSC", {0x8a, 0x359, 0x189, 0x11c}, {}, true},
     };
 }
 
@@ -181,31 +160,25 @@ void PartyReorder::Initialize(
     terminating_ = false;
     active_instance_ = this;
     GW::Chat::CreateCommand(&chat_command_hook_, L"reorder", ChatCommand);
-    GW::StoC::RegisterPacketCallback<GW::Packet::StoC::PartyInviteReceived_Response>(
-        &invite_response_hook_,
-        [this](GW::HookStatus*, const GW::Packet::StoC::PartyInviteReceived_Response*) {
-            if (!terminating_ && operation_pending_) {
-                next_action_at_ = std::chrono::steady_clock::now();
-            }
-        });
+    ready_notified_ = ticked_notified_ = false;
+    last_party_signature_ = 0;
+    SetStatus("Idle");
 }
 
 void PartyReorder::SignalTerminate()
 {
     terminating_ = true;
-    GW::StoC::RemoveCallback<GW::Packet::StoC::PartyInviteReceived_Response>(&invite_response_hook_);
     GW::Chat::DeleteCommand(&chat_command_hook_, L"reorder");
     if (active_instance_ == this) {
         active_instance_ = nullptr;
     }
-    reorder_state_ = ReorderState::Failed;
-    operation_pending_ = false;
+    preview_.reset();
+    running_ = operation_pending_ = false;
     ToolboxUIPlugin::SignalTerminate();
 }
 
 void PartyReorder::Terminate()
 {
-    reorder_members_.clear();
     ToolboxUIPlugin::Terminate();
 }
 
@@ -225,21 +198,17 @@ void PartyReorder::ChatCommand(
     active_instance_->StartBestSequence(requested_name);
 }
 
-std::vector<PartyReorder::Member> PartyReorder::PartyMembers() const
+std::vector<PartyReorder::Member> PartyReorder::PartyMembers()
 {
     std::vector<Member> result;
     const auto party = GW::PartyMgr::GetPartyInfo();
-    if (!party || !party->players.valid()) {
-        return result;
-    }
+    if (!party || !party->players.valid() || party->heroes.size() || party->henchmen.size()) return {};
     result.reserve(party->players.size());
     for (const auto& member : party->players) {
-        if (!member.connected()) continue;
+        if (!member.connected() || !member.login_number) return {};
         const auto player = GW::PlayerMgr::GetPlayerByID(member.login_number);
         const auto name = GW::Agents::GetPlayerNameByLoginNumber(member.login_number);
-        if (!player || !name || !*name) {
-            continue;
-        }
+        if (!player || !player->primary || !name || !*name) return {};
         result.push_back({
             .login_number = member.login_number,
             .primary = static_cast<uint8_t>(player->primary),
@@ -250,48 +219,37 @@ std::vector<PartyReorder::Member> PartyReorder::PartyMembers() const
     return result;
 }
 
-bool PartyReorder::AssignSlotsRecursive(
-    const Sequence& sequence,
-    const std::vector<Member>& candidates,
-    const size_t slot_index,
-    std::vector<bool>& used,
-    std::vector<Member>& result) const
+std::optional<PartyOrder::Plan> PartyReorder::AssignSlots(const Sequence& sequence, const std::vector<Member>& members)
 {
-    if (slot_index == sequence.slots.size()) {
-        return true;
+    if (sequence.underworld) {
+        if (members.size() < 4 || members.size() > 8) return std::nullopt;
+        return PartyOrder::Underworld(members);
     }
-    const auto& slot = sequence.slots[slot_index];
-    for (auto candidate_index = size_t{0}; candidate_index < candidates.size(); ++candidate_index) {
-        const auto& candidate = candidates[candidate_index];
-        if (used[candidate_index]
-            || candidate.primary != slot.primary
-            || (slot.secondary && candidate.secondary != slot.secondary)) {
-            continue;
-        }
-        used[candidate_index] = true;
-        result.push_back(candidate);
-        if (AssignSlotsRecursive(sequence, candidates, slot_index + 1, used, result)) {
-            return true;
-        }
-        result.pop_back();
-        used[candidate_index] = false;
-    }
-    return false;
-}
+    if (sequence.slots.empty() || members.size() <= sequence.slots.size()) return std::nullopt;
 
-std::optional<std::vector<PartyReorder::Member>> PartyReorder::AssignSlots(
-    const Sequence& sequence) const
-{
-    auto candidates = PartyMembers();
-    const auto self = GW::PlayerMgr::GetPlayerNumber();
-    std::erase_if(candidates, [self](const auto& member) {
-        return member.login_number == self;
-    });
-    std::vector<Member> result;
-    std::vector used(candidates.size(), false);
-    result.reserve(sequence.slots.size());
-    if (!AssignSlotsRecursive(sequence, candidates, 0, used, result)) {
-        return std::nullopt;
+    PartyOrder::Plan result;
+    result.labels.resize(members.size());
+    std::vector used(members.size(), false);
+    const auto assign = [&](this const auto& recurse, const size_t slot_index) -> bool {
+        if (slot_index == sequence.slots.size()) return true;
+        const auto& slot = sequence.slots[slot_index];
+        for (size_t i = 1; i < members.size(); ++i) {
+            const auto& member = members[i];
+            if (used[i] || member.primary != slot.primary || (slot.secondary && member.secondary != slot.secondary)) continue;
+            used[i] = true;
+            result.movable.push_back(i);
+            if (recurse(slot_index + 1)) {
+                result.labels[i] = slot.label;
+                return true;
+            }
+            result.movable.pop_back();
+            used[i] = false;
+        }
+        return false;
+    };
+    if (!assign(0)) return std::nullopt;
+    for (size_t i = 0; i < members.size(); ++i) {
+        if (!used[i]) result.fixed.push_back(i);
     }
     return result;
 }
@@ -308,20 +266,26 @@ void PartyReorder::StartBestSequence(const std::wstring& requested_name)
         SetStatus("A party reorder is already running", true);
         return;
     }
+    preview_.reset();
     if (!requested_name.empty()) {
         const auto requested = PluginUtils::ToLower(PluginUtils::WStringToString(requested_name));
-        for (auto index = size_t{0}; index < sequences_.size(); ++index) {
-            if (PluginUtils::ToLower(sequences_[index].name) == requested) {
-                StartReorder(index);
-                return;
-            }
+        auto found = std::ranges::find_if(sequences_, [&](const Sequence& sequence) {
+            return PluginUtils::ToLower(sequence.name) == requested;
+        });
+        if (found == sequences_.end() && requested == "uwsc 6-man") {
+            found = std::ranges::find(sequences_, true, &Sequence::underworld);
+        }
+        if (found != sequences_.end()) {
+            PreviewSequence(static_cast<size_t>(found - sequences_.begin()));
+            return;
         }
         SetStatus("Unknown reorder sequence: " + PluginUtils::WStringToString(requested_name), true);
         return;
     }
+    const auto members = PartyMembers();
     std::vector<size_t> available;
     for (auto index = size_t{0}; index < sequences_.size(); ++index) {
-        if (IsSequenceForCurrentMap(sequences_[index]) && AssignSlots(sequences_[index])) {
+        if (IsSequenceForCurrentMap(sequences_[index]) && AssignSlots(sequences_[index], members)) {
             available.push_back(index);
         }
     }
@@ -332,18 +296,19 @@ void PartyReorder::StartBestSequence(const std::wstring& requested_name)
         SetStatus("Multiple sequences are available; use /reorder [sequence name]", true);
     }
     else {
-        StartReorder(available.front());
+        PreviewSequence(available.front());
     }
 }
 
-void PartyReorder::StartReorder(const size_t sequence_index, const bool ignore_map)
+void PartyReorder::PreviewSequence(const size_t sequence_index, const bool ignore_map)
 {
+    if (IsReordering() || active_instance_ != this) return;
+    preview_.reset();
     if (sequence_index >= sequences_.size()) {
         SetStatus("No reorder sequence configured", true);
         return;
     }
-    if (GW::Map::GetInstanceType() != GW::Constants::InstanceType::Outpost
-        || !GW::Map::GetIsMapLoaded()) {
+    if (GW::Map::GetInstanceType() != GW::Constants::InstanceType::Outpost || !GW::Map::GetIsMapLoaded()) {
         SetStatus("Party can only be reordered in an outpost", true);
         return;
     }
@@ -351,160 +316,151 @@ void PartyReorder::StartReorder(const size_t sequence_index, const bool ignore_m
         SetStatus("You must be the party leader", true);
         return;
     }
-    const auto party = GW::PartyMgr::GetPartyInfo();
-    if (!party || party->heroes.size() || party->henchmen.size()) {
-        SetStatus("Party must not contain heroes or henchmen", true);
-        return;
-    }
     const auto& sequence = sequences_[sequence_index];
     if (!ignore_map && !IsSequenceForCurrentMap(sequence)) {
         SetStatus("This sequence is not configured for the current outpost", true);
         return;
     }
-    const auto assignment = AssignSlots(sequence);
-    if (!assignment) {
-        SetStatus("Party does not contain enough matching professions", true);
+    const auto party = GW::PartyMgr::GetPartyInfo();
+    auto members = PartyMembers();
+    if (!party || members.empty() || members.front().login_number != GW::PlayerMgr::GetPlayerNumber()) {
+        SetStatus("All players must be connected. Remove heroes and henchmen first.", true);
         return;
     }
-    if (assignment->empty()) {
-        SetStatus("Selected sequence has no reorder slots", true);
+    auto plan = AssignSlots(sequence, members);
+    if (!plan) {
+        SetStatus(sequence.underworld ? "UWSC requires 4 to 8 players" : "Party does not match the required slots", true);
         return;
     }
+
     selected_sequence_ = sequence_index;
-    reorder_members_ = *assignment;
-    reorder_index_ = 0;
-    reorder_state_ = ReorderState::Kicking;
-    operation_pending_ = false;
-    reorder_map_id_ = static_cast<uint32_t>(GW::Map::GetMapID());
-    next_action_at_ = std::chrono::steady_clock::now();
-    SetStatus("Reordering " + sequence.name + "...");
-    if (send_chat_message_on_start_) {
-        const auto wide = PluginUtils::StringToWString(std::string(StartMessage));
-        GW::Chat::SendChat('#', wide.c_str());
-    }
-}
-
-bool PartyReorder::IsMemberInParty(const uint32_t login_number) const
-{
-    const auto party = GW::PartyMgr::GetPartyInfo();
-    return party && party->players.valid()
-        && std::ranges::any_of(party->players, [login_number](const auto& member) {
-               return member.login_number == login_number && member.connected();
-           });
-}
-
-bool PartyReorder::HasExpectedOrder() const
-{
-    const auto party = GW::PartyMgr::GetPartyInfo();
-    if (!party || !party->players.valid()) return false;
-    std::vector<uint32_t> connected;
-    for (const auto& member : party->players) {
-        if (member.connected()) connected.push_back(member.login_number);
-    }
-    if (connected.size() < reorder_members_.size()) return false;
-    const auto offset = connected.size() - reorder_members_.size();
-    for (auto index = size_t{0}; index < reorder_members_.size(); ++index) {
-        if (connected[offset + index] != reorder_members_[index].login_number) return false;
-    }
-    return true;
-}
-
-bool PartyReorder::IsReordering() const
-{
-    return reorder_state_ == ReorderState::Kicking || reorder_state_ == ReorderState::Inviting;
+    auto& preview = preview_.emplace();
+    preview.sequence = sequence;
+    preview.members = std::move(members);
+    preview.plan = std::move(*plan);
+    preview.schedule = PartyOrder::ScheduleMoves(preview.plan);
+    preview.map_id = static_cast<uint32_t>(GW::Map::GetMapID());
+    preview.party_id = party->party_id;
+    *GetVisiblePtr() = true;
+    SetStatus("Review the order before starting.");
 }
 
 void PartyReorder::CancelReorder(const std::string& reason)
 {
-    if (!IsReordering()) {
-        return;
-    }
-    reorder_state_ = ReorderState::Failed;
-    operation_pending_ = false;
-    SetStatus("Reorder cancelled: " + reason, true);
+    preview_.reset();
+    running_ = operation_pending_ = false;
+    SetStatus("Reorder cancelled. " + reason, true);
 }
 
 void PartyReorder::AdvanceReorder()
 {
-    if (!IsReordering() || reorder_index_ >= reorder_members_.size()) {
+    using PartyOrder::Action;
+    if (!preview_) return;
+    const auto& preview = *preview_;
+    if (!GW::Map::GetIsMapLoaded() || static_cast<uint32_t>(GW::Map::GetMapID()) != preview.map_id
+        || GW::Map::GetInstanceType() != GW::Constants::InstanceType::Outpost) {
+        CancelReorder("The instance changed.");
+        return;
+    }
+    if ((!running_ || (!reorder_index_ && !operation_pending_))
+        && (selected_sequence_ >= sequences_.size() || sequences_[selected_sequence_] != preview.sequence)) {
+        CancelReorder("Sequence changed. Preview the new order.");
         return;
     }
     const auto now = std::chrono::steady_clock::now();
-    if (static_cast<uint32_t>(GW::Map::GetMapID()) != reorder_map_id_
-        || GW::Map::GetInstanceType() != GW::Constants::InstanceType::Outpost) {
-        CancelReorder("instance changed");
-        return;
-    }
-    if (!GW::PartyMgr::GetIsLeader()) {
-        CancelReorder("party leadership changed");
-        return;
-    }
-    const auto advance_member = [this, now] {
-        operation_pending_ = false;
-        ++reorder_index_;
-        next_action_at_ = now + std::chrono::milliseconds(action_delay_);
-        if (reorder_index_ != reorder_members_.size()) {
-            return;
+    if (!running_) {
+        if (now < next_action_at_) return;
+        next_action_at_ = now + std::chrono::milliseconds(500);
+        const auto party = GW::PartyMgr::GetPartyInfo();
+        if (!party || party->party_id != preview.party_id || !GW::PartyMgr::GetIsLeader() || PartyMembers() != preview.members) {
+            CancelReorder("Party changed. Preview the new order.");
         }
-        if (reorder_state_ == ReorderState::Kicking) {
-            reorder_state_ = ReorderState::Inviting;
-            reorder_index_ = 0;
-            SetStatus("Players removed; sending invitations...");
+        return;
+    }
+
+    const auto& schedule = preview.schedule;
+    const auto& step = schedule.steps[reorder_index_];
+    const auto& member = preview.members[step.player];
+    const auto party = GW::PartyMgr::GetPartyInfo();
+    const auto timeout = std::chrono::milliseconds(reorder_timeout_);
+    if (!party && operation_pending_ && now - operation_started_ < timeout) return;
+    if (!party || party->heroes.size() || party->henchmen.size() || preview.members[0].login_number != GW::PlayerMgr::GetPlayerNumber()) {
+        CancelReorder("Party or character changed.");
+        return;
+    }
+    const auto members = PartyMembers();
+    const auto is_leader = GW::PartyMgr::GetIsLeader();
+    if ((step.action == Action::Kick || step.action == Action::Invite)
+        && (party->party_id != preview.party_id || (!members.empty() && !is_leader))) {
+        CancelReorder("The party or leader changed.");
+        return;
+    }
+    if (operation_pending_ && PartyOrder::Matches(preview.members, members, step.after)) {
+        operation_pending_ = false;
+        next_action_at_ = now + std::chrono::milliseconds(action_delay_);
+        if (++reorder_index_ < schedule.steps.size()) return;
+        if (schedule.NeedsFollowup()) {
+            const auto leader = PluginUtils::WStringToString(preview.members[step.player].name);
+            SetStatus("Rejoined. " + leader + " now leads and can finish the remaining order.");
         }
         else {
-            reorder_state_ = ReorderState::Complete;
-            if (HasExpectedOrder()) {
-                SetStatus("Party reorder complete!");
-                LocalMessage(status_);
-            }
-            else {
-                SetStatus("Reorder actions completed, but the final party order is incorrect", true);
-            }
+            SetStatus("Party reorder complete!");
         }
-    };
-    const auto& member = reorder_members_[reorder_index_];
-    const auto member_present = IsMemberInParty(member.login_number);
-    if (operation_pending_) {
-        const auto completed = reorder_state_ == ReorderState::Kicking ? !member_present : member_present;
-        if (completed) {
-            advance_member();
-            return;
-        }
-        if (now - operation_started_ >= std::chrono::milliseconds(reorder_timeout_)) {
-            CancelReorder(
-                reorder_state_ == ReorderState::Kicking
-                    ? "player did not leave before timeout"
-                    : "player did not rejoin after invite");
-        }
+        LocalMessage(status_);
+        running_ = false;
+        preview_.reset();
         return;
     }
-    if (now < next_action_at_) {
+
+    if (operation_pending_ && now - operation_started_ >= timeout) {
+        CancelReorder("Timed out waiting for " + PluginUtils::WStringToString(member.name) + ".");
+        return;
+    }
+    if (operation_pending_ && members.empty()) return;
+    const auto& before = reorder_index_ ? schedule.steps[reorder_index_ - 1].after : schedule.original;
+    if (!is_leader || (step.action != Action::Rejoin && party->party_id != preview.party_id)
+        || !PartyOrder::Matches(preview.members, members, before)) {
+        CancelReorder("The roster, professions or leadership changed. Check the party before trying again.");
+        return;
+    }
+    if (operation_pending_ || now < next_action_at_) return;
+
+    // SCTools updates on the game thread. Dispatch only after validating the exact preceding roster.
+    if (!reorder_index_ && send_chat_message_on_start_) {
+        const auto wide = PluginUtils::StringToWString(std::string(StartMessage));
+        GW::Chat::SendChat('#', wide.c_str());
+    }
+    const auto name = PluginUtils::WStringToString(member.name);
+    bool sent = false;
+    switch (step.action) {
+        case Action::Kick:
+            SetStatus("Removing " + name + "...");
+            sent = GW::PartyMgr::KickPlayer(member.login_number);
+            break;
+        case Action::Leave:
+            SetStatus("Leaving to rejoin at your selected position...");
+            sent = GW::PartyMgr::LeaveParty();
+            break;
+        case Action::Invite:
+        case Action::Rejoin: {
+            const auto current_name = GW::Agents::GetPlayerNameByLoginNumber(member.login_number);
+            if (!current_name || member.name != current_name) {
+                CancelReorder(name + " is no longer available.");
+                return;
+            }
+            const auto& aliases = PartyWindowModule::Instance().GetAliasedPlayerNames();
+            const auto alias = aliases.find(member.name);
+            SetStatus((step.action == Action::Rejoin ? "Requesting to rejoin " : "Inviting ") + name + "...");
+            sent = GW::PartyMgr::InvitePlayer(alias == aliases.end() ? member.name.c_str() : alias->second.c_str());
+            break;
+        }
+    }
+    if (!sent) {
+        CancelReorder("The game could not send the requested party action.");
         return;
     }
     operation_pending_ = true;
     operation_started_ = now;
-    if (reorder_state_ == ReorderState::Kicking) {
-        if (!member_present) {
-            advance_member();
-            return;
-        }
-        const auto login_number = member.login_number;
-        GW::GameThread::Enqueue([login_number] {
-            GW::PartyMgr::KickPlayer(login_number);
-        });
-        SetStatus("Removing " + PluginUtils::WStringToString(member.name) + "...");
-    }
-    else {
-        if (member_present) {
-            advance_member();
-            return;
-        }
-        const auto name = member.name;
-        GW::GameThread::Enqueue([name] {
-            GW::PartyMgr::InvitePlayer(name.c_str());
-        });
-        SetStatus("Inviting " + PluginUtils::WStringToString(member.name) + "...");
-    }
 }
 
 bool PartyReorder::IsPartyReady(std::vector<std::string>* available) const
@@ -516,14 +472,13 @@ bool PartyReorder::IsPartyReady(std::vector<std::string>* available) const
     }
     const auto party = GW::PartyMgr::GetPartyInfo();
     const auto map = GW::Map::GetMapInfo();
-    if (!party || !map || party->heroes.size() || party->henchmen.size()
-        || party->players.size() != map->max_party_size
-        || PartyMembers().size() != party->players.size()) {
-        return false;
-    }
+    if (!party || !map || !party->players.valid()) return false;
+    const auto members = PartyMembers();
+    if (members.empty()) return false;
     auto found = false;
     for (const auto& sequence : sequences_) {
-        if (!IsSequenceForCurrentMap(sequence) || !AssignSlots(sequence)) {
+        if ((!sequence.underworld && members.size() != map->max_party_size)
+            || !IsSequenceForCurrentMap(sequence) || !AssignSlots(sequence, members)) {
             continue;
         }
         found = true;
@@ -588,6 +543,10 @@ void PartyReorder::Update(float)
         return;
     }
     AdvanceReorder();
+    if (preview_ || (!send_notification_when_ready_ && !send_notification_when_all_ticked_ && !send_ready_message_)) return;
+    const auto now = std::chrono::steady_clock::now();
+    if (now < next_notification_at_) return;
+    next_notification_at_ = now + std::chrono::milliseconds(500);
     UpdateNotifications();
 }
 
@@ -600,49 +559,142 @@ void PartyReorder::SetStatus(std::string status, const bool error)
     }
 }
 
+void PartyReorder::DrawPreview()
+{
+    auto& preview = *preview_;
+    auto& plan = preview.plan;
+    auto& schedule = preview.schedule;
+    const auto& members = preview.members;
+    const auto name = [&](const size_t i) { return PluginUtils::WStringToString(members[i].name); };
+    ImGui::SeparatorText(preview.sequence.name.c_str());
+    if (plan.manual) {
+        ImGui::TextUnformatted("No E/Mo. Arrange all players except the leader.");
+    }
+    if (plan.lab_candidates.size() > 1) {
+        const auto selected = std::ranges::find(members, plan.lab_login, &Member::login_number);
+        const auto title = selected == members.end() ? std::string("Choose a Me/E") : PluginUtils::WStringToString(selected->name);
+        if (ImGui::BeginCombo("Lab Tank", title.c_str())) {
+            auto login = plan.lab_login;
+            for (const auto i : plan.lab_candidates) {
+                if (ImGui::Selectable(name(i).c_str(), members[i].login_number == login)) login = members[i].login_number;
+            }
+            ImGui::EndCombo();
+            if (login != plan.lab_login) {
+                plan = PartyOrder::Underworld(members, login);
+                schedule = PartyOrder::ScheduleMoves(plan);
+            }
+        }
+    }
+    if (!plan.NeedsLabTank()) {
+        const auto draw_member = [&](const size_t i) {
+            const auto& player = members[i];
+            const auto& label = plan.labels[i];
+            ImGui::Text("%s  %s/%s%s%s%s", name(i).c_str(), ProfessionName(player.primary), ProfessionName(player.secondary),
+                        label.empty() ? "" : "  ", label.c_str(), i == 0 ? "  (you)" : "");
+        };
+        if (!plan.fixed.empty()) ImGui::TextDisabled("Staying at the top");
+        for (size_t i = 0; i < plan.fixed.size(); ++i) {
+            ImGui::TextDisabled("%zu.", i + 1);
+            ImGui::SameLine();
+            draw_member(plan.fixed[i]);
+        }
+        if (!plan.movable.empty()) ImGui::TextDisabled("Proposed order · use arrows or drag to change");
+        const auto spacing = ImGui::GetStyle().ItemInnerSpacing.x;
+        for (size_t i = 0; i < plan.movable.size(); ++i) {
+            ImGui::PushID(static_cast<int>(i));
+            ImGui::TextDisabled("%zu.", plan.fixed.size() + i + 1);
+            ImGui::SameLine();
+            if (GuiUtils::ReorderButtons(plan.movable, i, plan.movable.size(), ImGui::GetFrameHeight(), spacing, "PARTY_REORDER_ROW")) {
+                schedule = PartyOrder::ScheduleMoves(plan);
+            }
+            draw_member(plan.movable[i]);
+            ImGui::PopID();
+        }
+
+        if (schedule.steps.empty()) {
+            ImGui::TextDisabled("The party is already in this order.");
+        }
+        else {
+            const auto count = schedule.steps.size() / 2 - (schedule.Handoff() ? 1 : 0);
+            ImGui::Text("Players to remove and re-invite individually: %zu", count);
+            if (schedule.Handoff()) {
+                const auto& last = schedule.steps.back();
+                ImGui::TextColored({1.f, .8f, .3f, 1.f}, "You will leave and request to rejoin %s.", name(last.player).c_str());
+                ImGui::TextUnformatted("The new leader must accept the request.");
+                if (schedule.NeedsFollowup()) {
+                    ImGui::TextUnformatted("The next leader must finish the order. After rejoining:");
+                    for (const auto i : last.after) {
+                        ImGui::BulletText("%s", name(i).c_str());
+                    }
+                }
+            }
+            if (ImGui::Button(schedule.Handoff() ? "Reorder and rejoin" : "Reorder Party")) {
+                running_ = true;
+                operation_pending_ = false;
+                reorder_index_ = 0;
+                next_action_at_ = std::chrono::steady_clock::now();
+                SetStatus("Checking the party...");
+            }
+            ImGui::SameLine();
+        }
+    }
+    if (ImGui::Button("Back")) {
+        preview_.reset();
+        SetStatus("Idle");
+    }
+}
+
 void PartyReorder::Draw(IDirect3DDevice9*)
 {
-    auto flags = GetWinFlags(auto_height_ ? ImGuiWindowFlags_AlwaysAutoResize : ImGuiWindowFlags_None);
+    const auto flags = GetWinFlags(auto_height_ ? ImGuiWindowFlags_AlwaysAutoResize : ImGuiWindowFlags_None);
     const auto open = show_closebutton ? GetVisiblePtr() : nullptr;
     if (ImGui::Begin(Name(), open, flags)) {
-        if (sequences_.empty()) {
+        if (IsReordering()) {
+            if (ImGui::Button("Cancel")) CancelReorder("Check for outstanding invitations.");
+            ImGui::SameLine();
+            ImGui::TextDisabled("Stops future actions only.");
+        }
+        else if (preview_) {
+            DrawPreview();
+        }
+        else if (sequences_.empty()) {
             ImGui::TextDisabled("No reorder sequence configured");
         }
         else {
             selected_sequence_ = std::min(selected_sequence_, sequences_.size() - 1);
+            if (!IsSequenceForCurrentMap(sequences_[selected_sequence_])) {
+                const auto applicable = std::ranges::find_if(sequences_, [this](const auto& sequence) { return IsSequenceForCurrentMap(sequence); });
+                if (applicable != sequences_.end()) selected_sequence_ = static_cast<size_t>(applicable - sequences_.begin());
+            }
             if (ImGui::BeginCombo("Sequence", sequences_[selected_sequence_].name.c_str())) {
-                for (auto index = size_t{0}; index < sequences_.size(); ++index) {
+                for (size_t index = 0; index < sequences_.size(); ++index) {
                     const auto applicable = IsSequenceForCurrentMap(sequences_[index]);
                     ImGui::BeginDisabled(!applicable);
                     const auto selected = selected_sequence_ == index;
-                    if (ImGui::Selectable(sequences_[index].name.c_str(), selected)) {
-                        selected_sequence_ = index;
-                    }
+                    if (ImGui::Selectable(sequences_[index].name.c_str(), selected)) selected_sequence_ = index;
                     if (selected) ImGui::SetItemDefaultFocus();
                     ImGui::EndDisabled();
                 }
                 ImGui::EndCombo();
             }
-            for (const auto& slot : sequences_[selected_sequence_].slots) {
-                ImGui::BulletText("%s", SlotText(slot).c_str());
+            const auto& sequence = sequences_[selected_sequence_];
+            if (sequence.underworld) {
+                ImGui::TextUnformatted("7-8   Spiker > Offdamage > Lab Tank > Emo");
+                ImGui::TextUnformatted("4-6   Optional damage > Lab Tank > Emo");
+                ImGui::TextDisabled("Terras stay first. Without E/Mo, choose the order manually.");
             }
+            else {
+                for (const auto& slot : sequence.slots) ImGui::BulletText("%s", SlotText(slot).c_str());
+            }
+            ImGui::BeginDisabled(!IsSequenceForCurrentMap(sequence));
+            if (ImGui::Button("Preview order")) PreviewSequence(selected_sequence_);
+            ImGui::EndDisabled();
         }
         ImGui::TextColored(
             status_is_error_ ? ImVec4(1.f, .35f, .3f, 1.f) : ImVec4(.35f, 1.f, .45f, 1.f),
             "%s",
             status_.c_str());
-        ImGui::BeginDisabled(sequences_.empty() || IsReordering());
-        if (ImGui::Button("Reorder Party")) {
-            StartReorder(selected_sequence_);
-        }
-        ImGui::EndDisabled();
-        if (IsReordering()) {
-            ImGui::SameLine();
-            if (ImGui::Button("Cancel")) {
-                CancelReorder("cancelled by user");
-            }
-        }
-        ImGui::TextDisabled("/reorder [sequence name]");
+        ImGui::TextDisabled("/reorder [sequence name] opens the preview");
     }
     ImGui::End();
 }
@@ -650,7 +702,7 @@ void PartyReorder::Draw(IDirect3DDevice9*)
 void PartyReorder::DrawSettings()
 {
     ToolboxUIPlugin::DrawSettings();
-    ImGui::TextUnformatted("Version 1.3.4 (recovered)");
+    ImGui::TextUnformatted("Review the party order in PartyReorder or with /reorder.");
     ImGui::Checkbox("Automatic window height", &auto_height_);
     ImGui::Checkbox("Enable /reorder chat command", &enable_chat_command_);
     ImGui::Checkbox("Send party chat message when reorder starts", &send_chat_message_on_start_);
@@ -671,26 +723,8 @@ void PartyReorder::DrawSettings()
             }
             ImGui::EndCombo();
         }
-        const auto assignment = AssignSlots(sequences_[selected_sequence_]);
-        if (assignment) {
-            if (assignment->size() == 1) {
-                ImGui::TextUnformatted("Last slot should be:");
-            }
-            else {
-                ImGui::Text("Last %zu slots should be:", assignment->size());
-            }
-            for (const auto& member : *assignment) {
-                ImGui::BulletText("%ls", member.name.c_str());
-            }
-        }
-        else {
-            ImGui::TextDisabled("Requirements not met.");
-        }
-        ImGui::BeginDisabled(!assignment || assignment->empty() || IsReordering());
-        if (ImGui::Button("Trigger Debug Reorder")) {
-            StartReorder(selected_sequence_, true);
-            if (IsReordering()) SetStatus("Starting debug reorder...");
-        }
+        ImGui::BeginDisabled(active_instance_ != this || IsReordering());
+        if (ImGui::Button("Preview outside configured outposts")) PreviewSequence(selected_sequence_, true);
         ImGui::EndDisabled();
         ImGui::TextDisabled("Note: /reorder still requires the configured outpost.");
     }
@@ -752,6 +786,14 @@ void PartyReorder::DrawSettings()
             if (ImGui::SmallButton("Add outpost")) {
                 sequence.map_ids.push_back(static_cast<uint32_t>(GW::Map::GetMapID()));
             }
+            ImGui::Checkbox("Use Underworld roles", &sequence.underworld);
+            if (sequence.underworld) {
+                ImGui::TextDisabled("Roles are assigned at preview time. Saved slots are ignored.");
+                ImGui::TreePop();
+                ImGui::PopID();
+                ++sequence_index;
+                continue;
+            }
             ImGui::TextUnformatted("Required final slots");
             for (auto slot_index = size_t{0}; slot_index < sequence.slots.size();) {
                 auto& slot = sequence.slots[slot_index];
@@ -799,6 +841,33 @@ void PartyReorder::LoadSettings(const wchar_t* folder)
     LoadSetting("selected_sequence", selected_sequence_);
     if (sequences_.empty()) {
         sequences_ = DefaultSequences();
+    }
+    // Only upgrade stock slot lists. Players may have edited a preset without changing its name.
+    using P = GW::Constants::Profession;
+    const ProfessionSlot full[] = {Slot(P::Mesmer, P::Ranger, "Spiker"), Slot(P::Ritualist, P::Ranger, "SoS"),
+                                   Slot(P::Mesmer, P::Assassin, "LT"), Slot(P::Elementalist, P::Monk, "Emo")};
+    const ProfessionSlot low[] = {Slot(P::Dervish, P::Ranger, "Derv DB"), Slot(P::Mesmer, P::Elementalist, "Solo LT"),
+                                  Slot(P::Elementalist, P::Monk, "Emo")};
+    for (size_t i = 0; i < sequences_.size();) {
+        auto& sequence = sequences_[i];
+        if (!sequence.underworld && ((sequence.name == "UWSC" && std::ranges::equal(sequence.slots, full))
+            || (sequence.name == "UWSC 6-man" && std::ranges::equal(sequence.slots, low)))) {
+            const auto other = std::ranges::find_if(sequences_.begin(), sequences_.begin() + i, [&](const Sequence& entry) {
+                return entry.underworld && entry.slots.empty() && entry.map_ids == sequence.map_ids
+                    && (entry.name == "UWSC" || entry.name == "UWSC 6-man");
+            });
+            if (other != sequences_.begin() + i) {
+                if (sequence.name == "UWSC") other->name = "UWSC";
+                if (selected_sequence_ == i) selected_sequence_ = static_cast<size_t>(other - sequences_.begin());
+                else if (selected_sequence_ > i) --selected_sequence_;
+                sequences_.erase(sequences_.begin() + i);
+                continue;
+            }
+            sequence.underworld = true;
+            if (!std::ranges::contains(sequences_, "UWSC", &Sequence::name)) sequence.name = "UWSC";
+            sequence.slots.clear();
+        }
+        ++i;
     }
     selected_sequence_ = std::min(selected_sequence_, sequences_.size() - 1);
     action_delay_ = std::clamp(action_delay_, 50u, 10'000u);

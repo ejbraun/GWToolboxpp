@@ -13,6 +13,7 @@ namespace EnvironmentAndLighting {
         float character_distance = 900.f;
         bool replace_native = true;
         bool high_resolution = true;
+        bool low_resolution = false;
         bool light_shadows = true;
         float shade_tint = 1.f;
         float contact_hardening = 1.f;
@@ -28,6 +29,8 @@ namespace EnvironmentAndLighting {
         bool Apply(IDirect3DDevice9* device, const CameraBasis& camera, IDirect3DTexture9* depth, IDirect3DTexture9* water_depth, UINT width, UINT height, IDirect3DTexture9* coarse, IDirect3DSurface9* coarse_surface, float depth_scale, float depth_offset);
         void PrepareLightShadows(IDirect3DDevice9* device, const PointLight* lights, size_t count);
         bool LightShadowFor(const CameraBasis& camera, const Vector3& position, std::array<float, 12>* constants);
+        void ReleaseInactiveMaps();
+        [[nodiscard]] unsigned DepthMiB();
         void ReleaseDeviceResources();
         [[nodiscard]] bool Prepare(IDirect3DDevice9* device);
         void Release();

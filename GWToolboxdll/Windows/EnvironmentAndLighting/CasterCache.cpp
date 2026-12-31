@@ -6,8 +6,8 @@
 #include <Windows/EnvironmentAndLighting/D3DResources.h>
 #include <Windows/EnvironmentAndLighting/MapModels.h>
 
-#include "Shaders/caster_cache_ps.h"
-#include "Shaders/caster_cache_vs.h"
+#include <CompiledShaders/caster_cache_ps.h>
+#include <CompiledShaders/caster_cache_vs.h>
 
 namespace {
     using namespace EnvironmentAndLighting;

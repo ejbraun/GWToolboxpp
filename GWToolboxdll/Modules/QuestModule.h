@@ -85,5 +85,6 @@ public:
     static bool& ShowAllQuestMarkers();
     static ImU32& GetQuestColor(GW::Constants::QuestID);
     static ImU32& GetQuestLineColor(GW::Constants::QuestID);
+    static ImU32& GetOtherQuestColor();
     static std::vector<QuestObjective> ParseQuestObjectives(GW::Constants::QuestID quest_id);
 };

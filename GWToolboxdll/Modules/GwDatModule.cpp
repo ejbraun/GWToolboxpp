@@ -19,6 +19,8 @@
 #include <Utils/GwDat/xentax.h>
 
 #include <DirectXTex.h>
+#include <wincodec.h>
+#include <wrl/client.h>
 
 namespace {
 
@@ -128,7 +130,10 @@ namespace {
                 memcpy(row, srcdata, dims.x * 4);
             srcdata += dims.x;
         }
-        tex->UnlockRect(0);
+        if (FAILED(tex->UnlockRect(0))) {
+            tex->Release();
+            return nullptr;
+        }
         return tex;
     }
 
@@ -243,27 +248,77 @@ namespace {
         });
     }
 
+    // S_FALSE keeps large overrides and unusual pixel formats on the existing device-aware loader.
+    HRESULT DecodeLocalIcon(const std::filesystem::path& path, std::vector<uint32_t>& pixels, Vec2i& dims)
+    {
+        using Microsoft::WRL::ComPtr;
+        ComPtr<IWICImagingFactory> factory;
+        if (FAILED(CoCreateInstance(CLSID_WICImagingFactory, nullptr, CLSCTX_INPROC_SERVER, IID_PPV_ARGS(&factory)))) return S_FALSE;
+        ComPtr<IWICBitmapDecoder> decoder;
+        auto hr = factory->CreateDecoderFromFilename(path.c_str(), nullptr, GENERIC_READ, WICDecodeMetadataCacheOnDemand, &decoder);
+        if (FAILED(hr)) return hr;
+        ComPtr<IWICBitmapFrameDecode> frame;
+        if (FAILED(hr = decoder->GetFrame(0, &frame))) return hr;
+        UINT width = 0, height = 0;
+        if (FAILED(hr = frame->GetSize(&width, &height))) return hr;
+        if (!width || !height || width > 256 || height > 256) return S_FALSE;
+        WICPixelFormatGUID format{};
+        if (FAILED(hr = frame->GetPixelFormat(&format))) return hr;
+        if (format != GUID_WICPixelFormat32bppBGRA && format != GUID_WICPixelFormat32bppRGBA && format != GUID_WICPixelFormat24bppBGR &&
+            format != GUID_WICPixelFormat24bppRGB && format != GUID_WICPixelFormat8bppIndexed) return S_FALSE;
+        ComPtr<IWICFormatConverter> converter;
+        IWICBitmapSource* source = frame.Get();
+        if (format != GUID_WICPixelFormat32bppBGRA) {
+            if (FAILED(factory->CreateFormatConverter(&converter))) return S_FALSE;
+            if (FAILED(converter->Initialize(source, GUID_WICPixelFormat32bppBGRA, WICBitmapDitherTypeErrorDiffusion, nullptr, 0, WICBitmapPaletteTypeMedianCut))) return S_FALSE;
+            source = converter.Get();
+        }
+        dims = {static_cast<int>(width), static_cast<int>(height)};
+        pixels.resize(width * height);
+        return source->CopyPixels(nullptr, width * 4, width * height * 4, reinterpret_cast<BYTE*>(pixels.data()));
+    }
+
+    void LoadPreferredOnDx(const std::shared_ptr<GwImg>& img, const std::filesystem::path& preferred, const DecodeFn& decode)
+    {
+        // The first caller may keep this slot, so both load paths publish to the same address.
+        Resources::LoadTexture(&img->m_tex, preferred, [img, decode](const bool ok, const std::wstring&) {
+            if (stopping) return;
+            if (!ok) {
+                QueueDecode(img, decode);
+                return;
+            }
+            D3DSURFACE_DESC desc{};
+            if (img->m_tex && SUCCEEDED(img->m_tex->GetLevelDesc(0, &desc))) {
+                img->m_dims = {static_cast<int>(desc.Width), static_cast<int>(desc.Height)};
+                img->m_format = desc.Format;
+            }
+            img->m_completed = true;
+        }, true);
+    }
+
     void LoadPreferred(const std::shared_ptr<GwImg>& img, const std::filesystem::path& preferred, const DecodeFn& decode)
     {
-        if (preferred.empty()) {
-            QueueDecode(img, decode);
-        }
-        else {
-            // The first caller may keep this slot, so both load paths publish to the same address.
-            Resources::LoadTexture(&img->m_tex, preferred, [img, decode](const bool ok, const std::wstring&) {
+        if (preferred.empty()) return QueueDecode(img, decode);
+        Resources::EnqueueWorkerTask([img, preferred, decode] {
+            if (stopping) return;
+            const auto init = CoInitializeEx(nullptr, COINIT_MULTITHREADED);
+            if (FAILED(init)) return LoadPreferredOnDx(img, preferred, decode);
+            Vec2i dims;
+            auto pixels = std::make_shared<std::vector<uint32_t>>();
+            const auto result = DecodeLocalIcon(preferred, *pixels, dims);
+            CoUninitialize();
+            if (stopping) return;
+            if (FAILED(result)) return RunDecode(img, decode);
+            if (result != S_OK) return LoadPreferredOnDx(img, preferred, decode);
+
+            Resources::EnqueueDxTask([img, dims, pixels, preferred, decode](IDirect3DDevice9* device) {
                 if (stopping) return;
-                if (!ok) {
-                    QueueDecode(img, decode);
-                    return;
-                }
-                D3DSURFACE_DESC desc{};
-                if (img->m_tex && SUCCEEDED(img->m_tex->GetLevelDesc(0, &desc))) {
-                    img->m_dims = {static_cast<int>(desc.Width), static_cast<int>(desc.Height)};
-                    img->m_format = desc.Format;
-                }
+                img->m_tex = MakeTextureFromArgb(device, *pixels, dims, D3DFMT_A8R8G8B8);
+                if (!img->m_tex) return LoadPreferredOnDx(img, preferred, decode);
+                img->m_dims = dims;
                 img->m_completed = true;
-            }, true);
-        }
+            });
+        });
     }
 
     // Keyed by (stream_id << 32 | file_id) so different streams of one file cache separately.
@@ -302,11 +357,13 @@ GwTexture GwDatModule::LoadTextureFromFileId(uint32_t file_id, uint32_t stream_i
     return {img, &img->m_tex};
 }
 
-GwTexture GwDatModule::LoadAlphaTextureFromFileId(const uint32_t file_id, const uint32_t max_size)
+GwTexture GwDatModule::LoadAlphaTextureFromFileId(const uint32_t file_id, const uint32_t max_size, std::shared_ptr<const std::atomic_bool>* completion)
 {
+    if (completion) completion->reset();
     if (!file_id || !max_size || max_size > INT_MAX) return nullptr;
     const auto lock = std::scoped_lock(textures_mutex);
     const auto& img = textures.GetOrCreate(textures.alpha_textures_by_file_id, std::make_pair(file_id, max_size));
+    if (completion && !img->m_completed) *completion = {img, &img->m_completed};
     if (BeginDecode(img.get())) {
         img->m_format = D3DFMT_A8;
         QueueDecode(img, [file_id, max_size](std::vector<uint32_t>& argb, Vec2i& dims) {
@@ -436,18 +493,26 @@ IDirect3DTexture9** GwDatModule::RetainLegacySkillImage(const GwTexture& image, 
 
 void GwDatModule::DrawTextureDiagnostics()
 {
-    const auto lock = std::scoped_lock(textures_mutex);
-    const auto stats = textures.Inspect();
+    static GwTextureCache::Stats stats;
+    static decltype(textures.legacy_callers) callers;
+    static uint64_t next_refresh = 0;
+    const auto now = GetTickCount64();
+    if (now >= next_refresh) {
+        const auto lock = std::scoped_lock(textures_mutex);
+        if (stats.legacy_calls != textures.legacy_calls) callers = textures.legacy_callers;
+        stats = textures.Inspect();
+        next_refresh = now + 500;
+    }
     ImGui::Text("Resident textures    %u (%.2f MiB estimated)", stats.resident, stats.bytes / 1048576.);
     ImGui::Text("Alpha-only cutouts    %u", stats.alpha);
     ImGui::Text("Cache entries    %u total, %u held, %u pending, %u failed", stats.entries, stats.held, stats.pending, stats.failed);
-    ImGui::Text("Requests    %llu", textures.requests);
-    ImGui::Text("Evictions    %llu (%.2f MiB estimated)", textures.evicted, textures.evicted_bytes / 1048576.);
+    ImGui::Text("Requests    %llu (%llu hits, %llu misses)", stats.requests, stats.requests - stats.misses, stats.misses);
+    ImGui::Text("Evictions    %llu (%.2f MiB estimated)", stats.evicted, stats.evicted_bytes / 1048576.);
     ImGui::TextDisabled("Idle entries expire after 30 seconds. The cache is checked every 5 seconds.");
     ImGui::Separator();
-    ImGui::Text("Legacy GetSkillImage    %llu calls, %zu pinned textures", textures.legacy_calls, textures.legacy_images.size());
-    if (textures.legacy_callers.empty()) ImGui::TextDisabled("No legacy calls this session.");
-    for (const auto& [name, caller] : textures.legacy_callers) {
+    ImGui::Text("Legacy GetSkillImage    %llu calls, %zu pinned textures", stats.legacy_calls, stats.legacy_pins);
+    if (callers.empty()) ImGui::TextDisabled("No legacy calls this session.");
+    for (const auto& [name, caller] : callers) {
         ImGui::BulletText("%s    %llu calls, first skill %u", name.c_str(), caller.calls, caller.first_skill);
     }
     ImGui::TextWrapped("Pinned textures stay loaded until Toolbox unloads. Memory figures estimate base-level pixels for this cache only.");
@@ -457,8 +522,8 @@ void GwDatModule::ReleaseTextures()
 {
     const auto lock = std::scoped_lock(textures_mutex);
     const auto stats = textures.Inspect();
-    Log::Log("[textures] Session totals: %llu requests, %llu evicted, %u resident, %u held, %u pending, %u failed, %.2f MiB estimated\n",
-             textures.requests, textures.evicted, stats.resident, stats.held, stats.pending, stats.failed, stats.bytes / 1048576.);
+    Log::Log("[textures] Session totals: %llu requests, %llu misses, %llu evicted, %u resident, %u held, %u pending, %u failed, %.2f MiB estimated\n",
+             stats.requests, stats.misses, stats.evicted, stats.resident, stats.held, stats.pending, stats.failed, stats.bytes / 1048576.);
     Log::Log("[textures] Legacy GetSkillImage: %llu calls, %zu pinned textures\n", textures.legacy_calls, textures.legacy_images.size());
     for (const auto& [name, caller] : textures.legacy_callers) {
         Log::Log("[textures] %s: %llu calls, first skill %u\n", name.c_str(), caller.calls, caller.first_skill);

@@ -667,7 +667,7 @@ bool GuildWarsSettingsModule::SaveCapturedSettingsToFile(
         return false;
     }
     std::string error;
-    if (!FilePersistence::AtomicWrite(path, serialized, error)) {
+    if (!FilePersistence::WriteIfChanged(path, serialized, error)) {
         status = std::format("Failed to save Guild Wars settings to '{}': {}", path.string(), error);
         return false;
     }
@@ -700,10 +700,9 @@ bool GuildWarsSettingsModule::LoadSettingsFromFile(const std::filesystem::path& 
             LoadPreferences(prefs, ini);
         }
         else {
-            std::ifstream file(path, std::ios::binary);
-            const std::string buffer{std::istreambuf_iterator(file), {}};
+            std::string buffer;
             guild_wars_settings_json::PreferencesJson json;
-            if (!file || glz::read<glz::opts{.error_on_unknown_keys = false}>(json, buffer)) {
+            if (!FilePersistence::ReadFileBytes(path, buffer) || glz::read<glz::opts{.error_on_unknown_keys = false}>(json, buffer)) {
                 status = std::format("Failed to load Guild Wars settings json '{}'", path.string());
                 return false;
             }

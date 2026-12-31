@@ -295,7 +295,7 @@ target_include_directories(GWToolboxdll PRIVATE
 
 include(imgui_fonts)
 
-# These modules still read their original plugin files during the settings transition.
+# Built-in features share the plugin lifecycle and migrate their settings into GWTBExtended.json.
 set(BUILTIN_FEATURES
     AgentPopTimer
     ArmorSwap
@@ -303,6 +303,7 @@ set(BUILTIN_FEATURES
     Dialogs
     HeartbeatPlugin
     LootNotifier
+    PartyReorder
     ProjectileIndicator
     ShadowstepPredictor
     SkinChanger
@@ -325,6 +326,7 @@ set_source_files_properties(${SCRIPTING_SOURCES}
     PROPERTIES INCLUDE_DIRECTORIES "${PROJECT_SOURCE_DIR}/plugins/Scripting")
 target_sources(GWToolboxdll PRIVATE
     ${SCRIPTING_SOURCES}
+    "${PROJECT_SOURCE_DIR}/plugins/PartyReorder/PartyOrder.h"
     "${PROJECT_SOURCE_DIR}/plugins/Base/AsyncStringDecoder.cpp"
     "${PROJECT_SOURCE_DIR}/plugins/Base/BackupManager.cpp"
     "${PROJECT_SOURCE_DIR}/plugins/Base/Pathing.cpp"
@@ -384,15 +386,19 @@ file(GLOB HLSL_INCLUDES CONFIGURE_DEPENDS Windows/EnvironmentAndLighting/Shaders
 set_source_files_properties(${HLSL_VERTEX_SHADER_FILES} PROPERTIES ShaderType "vs")
 set_source_files_properties(${HLSL_PIXEL_SHADER_FILES} PROPERTIES ShaderType "ps")
 
+set(SHADER_OUTPUT_DIR "${CMAKE_CURRENT_BINARY_DIR}/$<CONFIG>/CompiledShaders")
+target_include_directories(GWToolboxdll PRIVATE "${CMAKE_CURRENT_BINARY_DIR}/$<CONFIG>")
 foreach(FILE ${HLSL_VERTEX_SHADER_FILES} ${HLSL_PIXEL_SHADER_FILES})
   get_filename_component(FILE_NOEXT ${FILE} NAME_WE)
-  get_filename_component(FILE_DIR ${FILE} DIRECTORY)
   get_source_file_property(shadertype ${FILE} ShaderType)
-  set(OUTPUT_FILE ${FILE_DIR}/${FILE_NOEXT}.h)
-  add_custom_command(OUTPUT ${OUTPUT_FILE}
-                     COMMAND ${FXC} /nologo /E main /T ${shadertype}_3_0 /Vn ${FILE_NOEXT} /O3 /Zi /Fh ${OUTPUT_FILE} ${FILE}
-                     MAIN_DEPENDENCY ${FILE}
-        DEPENDS ${HLSL_INCLUDES}
+  set(OUTPUT_FILE "${SHADER_OUTPUT_DIR}/${FILE_NOEXT}.h")
+  add_custom_command(OUTPUT "${OUTPUT_FILE}"
+                     COMMAND ${CMAKE_COMMAND} -E make_directory "${SHADER_OUTPUT_DIR}"
+                     COMMAND ${FXC} /nologo /E main /T ${shadertype}_3_0 /Vn ${FILE_NOEXT} /O3
+                             "$<$<CONFIG:Debug>:/Zi>" /Fh "${OUTPUT_FILE}" "${FILE}"
+                     MAIN_DEPENDENCY "${FILE}"
+                     DEPENDS ${HLSL_INCLUDES}
+                     COMMAND_EXPAND_LISTS
                      COMMENT "HLSL ${FILE}"
                      WORKING_DIRECTORY ${CMAKE_CURRENT_SOURCE_DIR}
                      VERBATIM)

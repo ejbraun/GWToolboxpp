@@ -19,6 +19,7 @@ namespace PlaybookFile {
     struct Point {
         float x = 0.f;
         float y = 0.f;
+        bool operator==(const Point&) const = default;
     };
 
     enum class EntryKind {

@@ -35,14 +35,14 @@ public:
     }
 
 protected:
-    bool SavePluginSettings()
+    bool SavePluginSettings(ExtendedSettings::OnSaved on_saved = nullptr)
     {
         if (!loaded) return false;
         Base::SaveSettings(plugin_doc);
         if constexpr (std::is_base_of_v<ToolboxWindow, Base>) {
             SaveSetting("show_title", this->show_titlebar);
         }
-        return ExtendedSettings::Save(this->Name(), plugin_doc);
+        return ExtendedSettings::Save(this->Name(), plugin_doc, on_saved);
     }
 
     template <typename T>

@@ -244,8 +244,17 @@ namespace {
         GuiUtils::EncString description{};
         uint32_t item_id{};                    // live-session only; 0 for items loaded from disk
         uint32_t dyes{};                       // packed dye colours; 0 (undyed) for disk items
-        GwTexture texture = nullptr;
     };
+
+    // Keep slots alive through ImGui submission without pinning every previously visited item.
+    struct VisibleIcon {
+        uint32_t model_file_id;
+        uint32_t interaction;
+        uint32_t dyes;
+        bool female;
+        GwTexture texture;
+    };
+    std::vector<VisibleIcon> visible_icons;
 
     // Free-slot occupancy, folded out of the old CharacterFreeSlots into the nodes.
     struct FreeSlotInfo {
@@ -1680,6 +1689,7 @@ void AccountInventoryWindow::Initialize()
 
 void AccountInventoryWindow::Terminate()
 {
+    visible_icons.clear();
     GW::UI::RemoveUIMessageCallback(&OnUIMessage_HookEntry);
     accounts.clear();
     inventory_lookup.clear();
@@ -2121,6 +2131,7 @@ void AccountInventoryWindow::Draw(IDirect3DDevice9*)
         model_ID_filter_buf[0] = '\0';
         item_filter_buf[0] = '\0';
         needs_sorting = true;
+        visible_icons.clear();
         return;
     }
 
@@ -2128,6 +2139,7 @@ void AccountInventoryWindow::Draw(IDirect3DDevice9*)
     ImGui::SetNextWindowSize(ImVec2(760.f * font_scale, 400.f * font_scale), ImGuiCond_FirstUseEver);
     if (!ImGui::Begin(Name(), GetVisiblePtr(), GetWinFlags()) || ImGui::IsWindowCollapsed()) {
         ImGui::End();
+        visible_icons.clear();
         return;
     }
 
@@ -2163,6 +2175,7 @@ void AccountInventoryWindow::Draw(IDirect3DDevice9*)
     if (ImGui::CollapsingHeader("Free Slots")) {
         if (!ImGui::BeginTable("###freeslots", SlotColumnID_Max, ImGuiTableFlags_Sortable | ImGuiTableFlags_SortMulti | ImGuiTableFlags_NoPadInnerX | ImGuiTableFlags_BordersOuter | ImGuiTableFlags_SizingFixedFit)) {
             ImGui::End();
+            visible_icons.clear();
             return;
         }
         ImGui::TableSetupColumn("Character", ImGuiTableColumnFlags_WidthFixed, 0.f, SlotColumnID_Character);
@@ -2231,6 +2244,7 @@ void AccountInventoryWindow::Draw(IDirect3DDevice9*)
     // filter/sort header table
     if (!ImGui::BeginTable("###itemstable", ItemColumnID_Max, flags, ImVec2(inner_width, settings.detailed_view ? items_table_height : 2 * ImGui::GetFrameHeight()))) {
         ImGui::End();
+        visible_icons.clear();
         return;
     }
     ImGui::TableSetupColumn("Character", ImGuiTableColumnFlags_DefaultSort | ImGuiTableColumnFlags_WidthFixed, 0.f, ItemColumnID_Character);
@@ -2269,6 +2283,9 @@ void AccountInventoryWindow::Draw(IDirect3DDevice9*)
 
     const int item_count = static_cast<int>(inventory_sorted.size());
 
+    size_t icons_used = 0;
+    const auto* player = settings.detailed_view ? nullptr : GW::Agents::GetControlledCharacter();
+    const auto female = player && player->GetIsFemale();
     auto render_item = [&](int idx) {
         auto& ims = inventory_sorted[idx];
         const auto i_front = *(ims.i.begin());
@@ -2319,13 +2336,14 @@ void AccountInventoryWindow::Draw(IDirect3DDevice9*)
         else {
             const auto pos = ImGui::GetCursorPos();
             const auto it = i_front->item;
-            // fetch+cache the icon only when drawn; stable pointer, so once per shown item
-            if (!it->texture) {
-                const auto player = GW::Agents::GetControlledCharacter();
-                it->texture = Resources::GetItemImage(it->model_file_id, it->interaction, it->dyes, player && player->GetIsFemale());
+            // Fetch and cache only drawn items, reusing the stable slot while the same icon stays visible.
+            if (icons_used == visible_icons.size()) visible_icons.emplace_back();
+            auto& icon = visible_icons[icons_used++];
+            if (!icon.texture || icon.model_file_id != it->model_file_id || icon.interaction != it->interaction || icon.dyes != it->dyes || icon.female != female) {
+                icon = {it->model_file_id, it->interaction, it->dyes, female, Resources::GetItemImage(it->model_file_id, it->interaction, it->dyes, female)};
             }
-            if (it->texture && *(it->texture))
-                clicked = ImGui::IconButton(nullptr, *(it->texture), button_size, ImGuiButtonFlags_None, button_size);
+            if (icon.texture && *icon.texture)
+                clicked = ImGui::IconButton(nullptr, *icon.texture, button_size, ImGuiButtonFlags_None, button_size);
             else
                 clicked = ImGui::Button("???", button_size);
 
@@ -2397,6 +2415,7 @@ void AccountInventoryWindow::Draw(IDirect3DDevice9*)
         // ImGui::Text("Rendered: %d / %d", rendered_cells, item_count);
     }
 
+    visible_icons.resize(icons_used);
     ImGui::End();
 }
 

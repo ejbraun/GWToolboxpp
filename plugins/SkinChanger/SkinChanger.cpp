@@ -754,9 +754,16 @@ void SkinChanger::SaveSettings(SettingsDoc&)
     }
     SaveSetting(VAR_NAME(minipetTransmogs), transmogsToSave);
 
-    if (SavePluginSettings() && (!itemChanges.empty() || !minipetTransmogs.empty())) {
-        BackupManager::getInstance().save(TextUtils::StringToWString(Name()), plugin_doc);
-    }
+    const auto backup = [](const char* name, const SettingsDoc& saved) {
+        try {
+            BackupManager::getInstance().save(TextUtils::StringToWString(name), saved);
+        }
+        catch (const std::filesystem::filesystem_error& error) {
+            Log::Warning("SkinChanger backup failed: %s", error.what());
+        }
+    };
+    if (!SavePluginSettings(itemChanges.empty() && minipetTransmogs.empty() ? nullptr : +backup))
+        Log::Warning("Unable to save SkinChanger settings");
 }
 
 void SkinChanger::DrawSettingsInternal()

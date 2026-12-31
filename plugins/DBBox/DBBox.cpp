@@ -3,7 +3,6 @@
 #include <AsyncStringDecoder.h>
 
 #include <DhuumCalculator.h>
-#include <PartyReorder.h>
 #include <PitsSoulsWindow.h>
 #include <TacticalMinimap.h>
 #include <TrackerAdvancedPlugin.h>
@@ -27,9 +26,8 @@ DLLAPI ToolboxPlugin* ToolboxPluginChildInstance(const size_t index)
 
 DBBox::DBBox()
 {
-    features_.reserve(5);
+    features_.reserve(4);
     features_.push_back({"DhuumCalculator", "Dhuum Calculator", [] { return std::make_unique<DhuumCalculator>(); }});
-    features_.push_back({"PartyReorder", "Party Reorder", [] { return std::make_unique<PartyReorder>(); }});
     features_.push_back({"PitsSoulsWindow", "Pits and Souls", [] { return std::make_unique<PitsSoulsWindow>(); }});
     features_.push_back({"TacticalMinimap", "Tactical Minimap", [] { return std::make_unique<TacticalMinimap>(); }, false});
     features_.push_back({"TrackerAdvanced", "Tracker Advanced", [] { return std::make_unique<TrackerAdvanced::TrackerAdvancedPlugin>(); }});

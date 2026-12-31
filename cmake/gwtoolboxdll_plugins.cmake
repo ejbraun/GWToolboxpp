@@ -63,25 +63,12 @@ macro(add_tb_plugin PLUGIN)
     if(${ARGC} GREATER 1)
         set(_tb_plugin_version "${ARGV1}")
     endif()
-    set(_tb_manifest_extra)
-    if("${PLUGIN}" STREQUAL "DBBox")
-        set(_tb_artifact_name "${PLUGIN}")
-        set(_tb_manifest_extra -DABI=${GWTOOLBOX_PLUGIN_ABI} -DBUILD_ID=${GWTOOLBOX_FORK_BUILD_ID})
-        math(EXPR _tb_version_high "${_tb_plugin_version} >> 16")
-        math(EXPR _tb_version_low "${_tb_plugin_version} & 65535")
-        configure_file("${PROJECT_SOURCE_DIR}/plugins/Base/ArtifactVersion.generated.h.in"
-            "${CMAKE_BINARY_DIR}/generated/${PLUGIN}/ArtifactVersion.generated.h" @ONLY)
-        target_include_directories(${PLUGIN} PRIVATE "${CMAKE_BINARY_DIR}/generated/${PLUGIN}")
-        target_sources(${PLUGIN} PRIVATE "${PROJECT_SOURCE_DIR}/plugins/Base/ArtifactMetadata.cpp"
-            "${PROJECT_SOURCE_DIR}/plugins/Base/ArtifactVersion.rc")
-    endif()
     add_custom_command(TARGET ${PLUGIN} POST_BUILD
         COMMAND ${CMAKE_COMMAND}
                 -DNAME=${PLUGIN}
                 -DDLL=$<TARGET_FILE:${PLUGIN}>
                 -DOUTPUT=$<TARGET_FILE_DIR:${PLUGIN}>/${PLUGIN}.version.json
                 -DVERSION=${_tb_plugin_version}
-                ${_tb_manifest_extra}
                 -P "${PROJECT_SOURCE_DIR}/plugins/Base/write-plugin-manifest.cmake"
         COMMENT "Writing ${PLUGIN}.version.json"
         VERBATIM)
@@ -91,54 +78,3 @@ option(GWTOOLBOX_BUILD_EXAMPLE_PLUGIN "Build the ExamplePlugin sample (plugin-au
 if(GWTOOLBOX_BUILD_EXAMPLE_PLUGIN)
     add_tb_plugin(ExamplePlugin)
 endif()
-
-add_tb_plugin(DBBox ${DBBOX_PLUGIN_VERSION})
-
-set(DBBOX_FEATURES
-    DhuumCalculator
-    PitsSoulsWindow
-    TacticalMinimap
-    TrackerAdvanced)
-
-set(DBBOX_SOURCES
-    "${PROJECT_SOURCE_DIR}/plugins/Base/AsyncStringDecoder.cpp"
-    "${PROJECT_SOURCE_DIR}/plugins/Base/AsyncStringDecoder.h")
-
-foreach(FEATURE IN LISTS DBBOX_FEATURES)
-    file(GLOB FEATURE_SOURCES CONFIGURE_DEPENDS
-        "${PROJECT_SOURCE_DIR}/plugins/${FEATURE}/*.h"
-        "${PROJECT_SOURCE_DIR}/plugins/${FEATURE}/*.cpp")
-    list(APPEND DBBOX_SOURCES ${FEATURE_SOURCES})
-    target_include_directories(DBBox PRIVATE "${PROJECT_SOURCE_DIR}/plugins/${FEATURE}")
-endforeach()
-
-target_sources(DBBox PRIVATE ${DBBOX_SOURCES})
-target_compile_definitions(DBBox PRIVATE DBBOX_BUILD)
-target_compile_options(DBBox PRIVATE "/FI${PROJECT_SOURCE_DIR}/plugins/Base/stl.h")
-target_link_libraries(DBBox PRIVATE directxtexloader)
-
-add_custom_command(TARGET DBBox POST_BUILD
-    COMMAND ${CMAKE_COMMAND} -E copy_directory
-        "${PROJECT_SOURCE_DIR}/plugins/TrackerAdvanced/profiles"
-        "$<TARGET_FILE_DIR:DBBox>/TrackerAdvancedProfiles")
-
-# Bump this by hand whenever a new SCTracker build should be treated as required by the backend's
-# minimum-version check (X-Plugin-Version header, GET /plugin-version) - everything downstream of
-# this one variable (the compiled-in kPluginVersion constant and the version field of the
-# SCTracker.version.json manifest emitted next to the dll) stays in sync automatically, so there's
-# nothing else to edit by hand.
-set(SCTRACKER_PLUGIN_VERSION 16 CACHE STRING "SCTracker plugin protocol version (see PluginVersion.generated.h.in)" FORCE)
-
-# Passing the version as the 2nd arg makes add_tb_plugin() put it in SCTracker.version.json;
-# the name / compiled_at / sha256 fields are written for every plugin regardless.
-add_tb_plugin(SCTracker ${SCTRACKER_PLUGIN_VERSION})
-# Core (PathGetDocumentsPath/PathGetComputerName) so the plugin writes into the same
-# Documents\GWToolboxpp\<computer>\runs folder GWToolboxdll uses, without linking GWToolboxdll internals.
-# RestClient (AsyncRestClient, WinHTTP-backed) for publishing runs to a backend endpoint.
-target_link_libraries(SCTracker PRIVATE Core RestClient)
-
-configure_file(
-    "${PROJECT_SOURCE_DIR}/plugins/SCTracker/PluginVersion.generated.h.in"
-    "${CMAKE_BINARY_DIR}/generated/SCTracker/PluginVersion.generated.h"
-    @ONLY)
-target_include_directories(SCTracker PRIVATE "${CMAKE_BINARY_DIR}/generated/SCTracker")

@@ -82,5 +82,4 @@ Happy New Year!
 - Icons, if present in the dat, should be readable from the dat itself in the event that images cached on disk get corrupted. This should prevent things like pcons from disappearing in the PconsWindow widget.
 - Any of the features merged in from DBBox I believe are default disabled unless previous settings had them enabled. All ToS settings are default disabled.
 - With respect to all of the above, I have deliberately separated our custom settings into GWTBExtended.json so that you can elect to use other versions of toolbox without breakage. With that said, all prior plugins mentioned above and their settings are now directly integrated into toolbox and no longer require standalone configs or for DBBox to be loaded. In fact, all plugins are *unloaded* by default upon first load of this new toolbox version. Do NOT attempt to load DBBox or SCTracker as plugins anymore, they exist in toolbox in the various sections listed above, toolbox will deliberately block the loading of DBBox.dll and SCTracker.dll.
-- Added some neat stuff under the hood for after Afterlife slop is released.
-
+- Added some neat stuff under the hood for after Afterlife is released related to further integrations with GWBuddy

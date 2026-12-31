@@ -72,10 +72,11 @@ Happy New Year!
 	- Dialogs is now a standalone module in Toolbox. Its usage is governed under Settings > ToS under 3 distinct settings which should be self-explanatory.
 		- /openchest now has the ability to open keyed chests remotely if you are out of interaction distance and have the appropriate settings in ToS enabled
 	- LootNotifier is now under Settings > Notifications, though is not tied to any of the Notifications settings, it exists in its own subsection in there.
-	- SCTracker, ArmorSwap, DhuumCalculator, PartyReorder, PitsSoulsWindow, ProjectileIndicator, ShadowstepPredictor, Slowload, SST, and TargetDetector are bundled into a standalone SCTools module. Functionality should remain the same but settings and whatnot are found in the SCTools section of settings.
+	- Enable SCTools in Toolbox Settings for ArmorSwap, PartyReorder, ProjectileIndicator, Shadowstep Predictor, Slowload, SST, and TargetDetector. Each has its own settings under SCTools.
 	- PartyReorder should be working now, if not it always presents the order it thinks to use and allows you to modify it if it's wrong before reordering
-	- SCTracker is now in Third Party Integrations with Twitch and Discord connections
-	- The other stuff in DBBox was added to SCTools as well, though no fixes or modifications were made
+	- SCTracker starts off. Enable it in Toolbox Settings and configure it under Third Party Integrations alongside Twitch and Discord. If you already have a machine key, enabling SCTracker resumes sync.
+	- Dhuum Calculator, Pits and Souls, Tactical Minimap, and Tracker Advanced are separate optional features in Toolbox Settings.
+	- The first launch imports legacy settings for these features into GWTBExtended.json even while they are disabled. The old files stay in place. Keep GWTBExtended.json private if it contains a machine key.
 - Features from the official 8.36 version have been merged in with the exception of:
 	- custom agent coloring settings and their location, should still be same functionality as what we previously had, though some new stuff may have been added I didn't check
 - Icons, if present in the dat, should be readable from the dat itself in the event that images cached on disk get corrupted. This should prevent things like pcons from disappearing in the PconsWindow widget.

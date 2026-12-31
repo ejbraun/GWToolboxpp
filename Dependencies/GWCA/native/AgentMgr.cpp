@@ -1,5 +1,7 @@
 #include <GWCA/stdafx.h>
 
+#include <atomic>
+
 #include <GWCA/Context/AgentContext.h>
 #include <GWCA/Context/GadgetContext.h>
 #include <GWCA/Context/GameContext.h>
@@ -29,6 +31,7 @@ namespace {
     using WorldAction = void (__cdecl*)(GW::WorldActionId, uint32_t, bool);
 
     GW::AgentArray* g_agent_array = nullptr;
+    std::atomic_bool allow_hidden_npc_targeting{false};
     GW::Array<GW::AgentCharData*>* g_agent_char_data = nullptr;
     MoveAgent g_move_agent = nullptr;
     uint32_t g_current_target_id = 0;
@@ -85,8 +88,14 @@ namespace {
                 auto* packet = static_cast<GW::UI::UIPacket::kSendChangeTarget*>(wparam);
                 if (!packet) break;
                 // The client accepts filtered targets but asserts on stale agent IDs.
-                if (!GW::Agents::GetAgentByID(packet->target_id)) packet->target_id = 0;
-                if (!GW::Agents::GetAgentByID(packet->auto_target_id)) packet->auto_target_id = 0;
+                const auto can_target = [allow = allow_hidden_npc_targeting.load()](uint32_t id) {
+                    const auto* agent = GW::Agents::GetAgentByID(id);
+                    if (!agent) return false;
+                    const auto* living = agent->GetAsAgentLiving();
+                    return (allow && living && living->IsNPC()) || GW::Agents::GetAgentMatchesFlags(agent);
+                };
+                if (!can_target(packet->target_id)) packet->target_id = 0;
+                if (!can_target(packet->auto_target_id)) packet->auto_target_id = 0;
                 g_change_selection_original(packet->target_id, packet->auto_target_id);
             }
             break;
@@ -387,6 +396,11 @@ namespace GW::Agents {
     {
         auto* agent = GetAgentByID(GetControlledCharacterId());
         return agent ? agent->GetAsAgentLiving() : nullptr;
+    }
+
+    void SetAllowHiddenNpcTargeting(bool allow)
+    {
+        allow_hidden_npc_targeting = allow;
     }
 
     bool GetAgentMatchesFlags(const Agent* agent, AgentTargetFlags flags)

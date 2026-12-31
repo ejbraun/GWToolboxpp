@@ -83,7 +83,7 @@ void DhuumCalculator::resetEncounter()
     resetPredictions();
 }
 
-void DhuumCalculator::OnMissionProgress(const uint8_t id, const float filled, const bool created)
+void DhuumCalculator::OnMissionProgress(const uint32_t id, const float filled, const bool created)
 {
     const std::scoped_lock lock(state_mutex);
     if (terminating || !underworld_instance) return;

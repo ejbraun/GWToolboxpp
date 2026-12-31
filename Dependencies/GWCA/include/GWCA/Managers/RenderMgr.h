@@ -13,7 +13,20 @@ namespace GW {
     struct Module;
     extern Module RenderModule;
 
+#ifdef GWCA_NATIVE
+    struct Dx9DrawContext;
+    struct GrIdManager;
+    enum class GrObjectType : uint32_t;
+#endif
+
     namespace Render {
+#ifdef GWCA_NATIVE
+        using GrObjectReleasedCallback = void(__cdecl*)(GrObjectType, uint32_t);
+        GWCA_API void SetGrObjectReleasedCallback(GrObjectReleasedCallback callback);
+        GWCA_API GrObjectReleasedCallback GetGrObjectReleasedCallback();
+        GWCA_API Dx9DrawContext* GetDx9DrawContext();
+        GWCA_API GrIdManager* GetGrIdManager(GrObjectType type);
+#endif
 
         // Runtime, not build-time: Gw.exe ships both backends and picks one via Param::GetFlag(10).
         enum class Backend : uint32_t {

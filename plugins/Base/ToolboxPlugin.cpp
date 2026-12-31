@@ -22,12 +22,13 @@ void ToolboxPlugin::Initialize(ImGuiContext* ctx, const ImGuiAllocFns allocator_
 
 void ToolboxPlugin::LoadSettings(const wchar_t* folder)
 {
-    settings.LoadFile(GetSettingFile(folder));
+    if (!settings.LoadFile(GetSettingFile(folder))) settings.location_on_disk.clear();
     legacy_ini.Reset();
     legacy_ini.LoadIfExists(GetLegacySettingFile(folder));
 }
 
 void ToolboxPlugin::SaveSettings(const wchar_t* folder)
 {
-    settings.SaveFile(GetSettingFile(folder));
+    // A failed read must never let an inactive settings panel overwrite the original file.
+    if (!settings.location_on_disk.empty()) settings.SaveFile(GetSettingFile(folder));
 }

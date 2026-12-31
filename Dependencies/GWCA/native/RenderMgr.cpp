@@ -34,6 +34,8 @@ namespace {
     bool g_fog_enabled = true;
     void* g_render_context = nullptr;
     void* g_renderer_config = nullptr;
+    uintptr_t g_geoset_registry = 0;
+    std::atomic<GW::Render::GrObjectReleasedCallback> g_gr_released = nullptr;
     HWND g_game_window = nullptr;
     GW::Render::RenderCallback g_render_callback = nullptr;
     GW::Render::RenderCallback g_reset_callback = nullptr;
@@ -120,6 +122,10 @@ namespace {
             if (g_dispatch_original)
                 result = g_dispatch_original(argument1, render_context, command, argument4);
 
+            if (command_id == 0x1d) {
+                if (const auto released = g_gr_released.load())
+                    released(Field<GW::GrObjectType>(command, 8), Field<uint32_t>(command, 12));
+            }
             if (command_id == 0x15 && !g_fog_enabled && GW::Render::GetBackend() == GW::Render::Backend::D3D9) {
                 if (auto* device = DeviceFromContext(g_render_context))
                     device->SetRenderState(D3DRS_FOGENABLE, FALSE);
@@ -174,6 +180,12 @@ namespace {
             const auto reset_target = GW::Scanner::FunctionFromNearCall(reset_call);
             if (GW::Scanner::IsValidPtr(reset_target, GW::ScannerSection::Section_TEXT))
                 g_reset_target = reinterpret_cast<void*>(reset_target);
+        }
+
+        const auto registry = GW::Scanner::Find("\xb9\x00\x00\x00\x00\x57\xc7\x47\x04\x00\x00\x00\x00\xc7\x07\x00\x00\x00\x00\xc7\x47\x0c\x04\x00\x00\x00\xe8", "x????xxxxxxxxxx????xxxxxxxx", 1);
+        if (registry) {
+            const auto manager = *reinterpret_cast<const uintptr_t*>(registry);
+            if (GW::Scanner::IsValidPtr(manager, GW::ScannerSection::Section_DATA)) g_geoset_registry = manager;
         }
 
         const auto dispatch_reference = GW::Scanner::Find("\xb9\x10\x19\0\0", "xxxxx");
@@ -233,6 +245,8 @@ namespace {
         g_flush_original = nullptr;
         g_render_context = nullptr;
         g_renderer_config = nullptr;
+        g_gr_released = nullptr;
+        g_geoset_registry = 0;
         if (g_render_lock_initialized) {
             DeleteCriticalSection(&g_render_lock);
             g_render_lock_initialized = false;
@@ -271,6 +285,22 @@ namespace GW::Render {
     }
 
     RenderCallback GetResetCallback() { return g_reset_callback; }
+    void SetGrObjectReleasedCallback(GrObjectReleasedCallback callback) { g_gr_released = callback; }
+    GrObjectReleasedCallback GetGrObjectReleasedCallback() { return g_gr_released.load(); }
+
+    Dx9DrawContext* GetDx9DrawContext()
+    {
+        return GetBackend() == Backend::D3D9 ? static_cast<Dx9DrawContext*>(g_render_context) : nullptr;
+    }
+
+    GrIdManager* GetGrIdManager(GrObjectType type)
+    {
+        const auto index = static_cast<uint32_t>(type);
+        if (!g_geoset_registry || index < 2 || index > 5) return nullptr;
+        constexpr uintptr_t stride = 0x38;
+        return reinterpret_cast<GrIdManager*>(g_geoset_registry - 4 * stride + index * stride);
+    }
+
     void SetFrameCallback(FrameCallback callback) { g_frame_callback = callback; }
     FrameCallback GetFrameCallback() { return g_frame_callback; }
     void SetGlesRenderCallback(GlesRenderCallback callback) { g_gles_callback = callback; }

@@ -1,24 +1,20 @@
 #pragma once
 
-#include <ToolboxUIPlugin.h>
+#include <Modules/PluginSettingsModule.h>
 
 #include <IconsFontAwesome5.h>
 
-class Dialogs final : public ToolboxUIPlugin {
+class DialogsWindow final : public PluginSettingsModule<DialogsWindow> {
 public:
-    Dialogs();
-    ~Dialogs() override = default;
+    using Parent = PluginSettingsModule<DialogsWindow>;
 
     [[nodiscard]] const char* Name() const override { return "Dialogs"; }
     [[nodiscard]] const char* Icon() const override { return ICON_FA_COMMENT_DOTS; }
 
-    void Initialize(ImGuiContext* context, ImGuiAllocFns allocator_fns, HMODULE toolbox_dll) override;
-    void SignalTerminate() override;
-    void Update(float delta) override;
     void Draw(IDirect3DDevice9* device) override;
-    void LoadSettings(const wchar_t* folder) override;
-    void SaveSettings(const wchar_t* folder) override;
-    void DrawSettings() override;
+    void LoadSettings(SettingsDoc& doc, ToolboxIni* legacy) override;
+    void SaveSettings(SettingsDoc& doc) override;
+    void DrawSettingsInternal() override;
 
 private:
     int fav_count = 0;
@@ -32,7 +28,6 @@ private:
     bool show_uwteles = true;
     bool show_favorites = true;
     bool show_custom = true;
-    bool use_function_ptr = false;
 
     int custom_dialog_index = 0;
     std::array<char, 64> custom_dialog_buffer{};

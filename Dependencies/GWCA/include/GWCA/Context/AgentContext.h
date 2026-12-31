@@ -1,6 +1,9 @@
 #pragma once
 
 #include <GWCA/GameContainers/Array.h>
+#ifdef GWCA_NATIVE
+#include <GWCA/GameContainers/PrioQ.h>
+#endif
 #include <GWCA/Utilities/Export.h>
 
 namespace GW {
@@ -9,6 +12,16 @@ namespace GW {
 
     struct AgentMovement;
     struct Agent;
+
+#ifdef GWCA_NATIVE
+    struct AgentTimer {
+        /* +h0000 */ uint32_t* vtable;
+        /* +h0004 */ PrioQ<AgentTimer*>* queue; // null while the timer waits in no queue
+        /* +h0008 */ uint32_t queue_index;
+        /* +h000C */ uint32_t target_time; // on the queue's clock, in ms
+    };
+    static_assert(sizeof(AgentTimer) == 0x10, "struct AgentTimer has incorrect size");
+#endif
 
     struct AgentSummaryInfo {
         struct AgentSummaryInfoSub {

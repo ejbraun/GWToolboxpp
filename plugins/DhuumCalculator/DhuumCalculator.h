@@ -32,7 +32,7 @@ private:
 
     void resetPredictions();
     void resetEncounter();
-    void OnMissionProgress(uint8_t id, float filled, bool created);
+    void OnMissionProgress(uint32_t id, float filled, bool created);
 
     // Packet hooks and rendering can run on different threads.
     std::mutex state_mutex;
@@ -48,7 +48,7 @@ private:
     uint32_t dhuum_agent_id = 0;
     uint32_t last_instance_time = 0;
     std::chrono::steady_clock::time_point next_agent_search{};
-    std::optional<uint8_t> progress_id;
+    std::optional<uint32_t> progress_id;
     std::optional<float> rest_progress;
     float health = 0.f;
     uint32_t max_health = 0;

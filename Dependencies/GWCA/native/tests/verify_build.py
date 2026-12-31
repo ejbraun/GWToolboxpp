@@ -2,6 +2,7 @@
 
 import argparse
 import hashlib
+import json
 from pathlib import Path
 import re
 import subprocess
@@ -17,6 +18,7 @@ def main():
     parser.add_argument("host", type=Path, help="GWToolboxdll.dll or the standalone gwca_tests.exe")
     parser.add_argument("plugins", nargs="*", type=Path)
     parser.add_argument("--reference", type=Path, default=Path(__file__).resolve().parents[2] / "bin/gwca.dll")
+    parser.add_argument("--forwarder", type=Path, help="Build-time compatibility/gwca.dll embedded in the host")
     parser.add_argument("--dumpbin", default="dumpbin.exe")
     args = parser.parse_args()
 
@@ -26,14 +28,29 @@ def main():
     reference = args.reference.read_bytes()
     if hashlib.sha256(reference).hexdigest() != REFERENCE_SHA256:
         sys.exit("Expected the pinned 4.8.5.0 reference DLL")
-    expected = set(EXPORT.findall(dump(args.reference, "/exports")))
+    legacy = set(EXPORT.findall(dump(args.reference, "/exports")))
+    manifest = json.loads((Path(__file__).resolve().parents[2] / "sdk/exports.json").read_text(encoding="utf-8"))
+    sdk = {entry["name"] for entry in manifest["exports"]} | {manifest["validation_export"]}
+    expected = legacy | sdk
     actual = set(EXPORT.findall(dump(args.host, "/exports")))
-    if len(expected) != 790:
+    if len(legacy) != 790:
         sys.exit("Could not read all 790 reference exports")
     errors = []
     for symbol in sorted(expected - actual):
         errors.append(f"Missing export {symbol}")
-    print(f"{args.host.name} exports {len(actual & expected)}/{len(expected)} reference names and {len(actual - expected)} others")
+    print(f"{args.host.name} exports {len(actual & legacy)}/{len(legacy)} legacy names, "
+          f"{len(actual & sdk)}/{len(sdk)} SDK names and {len(actual - expected)} others")
+    if args.forwarder:
+        exports = dump(args.forwarder, "/exports")
+        forwarded = dict(re.findall(r"^\s*\d+\s+[\dA-F]+\s+(\S+) \(forwarded to (\S+)\)\s*$", exports, re.M))
+        for name in sorted(expected):
+            if forwarded.get(name) != f"{args.host.stem}.{name}":
+                errors.append(f"Invalid forwarder for {name}")
+        if forwarded.keys() - expected or EXPORT.search(exports):
+            errors.append("Unexpected exports in the compatibility DLL")
+        if args.forwarder.read_bytes() not in args.host.read_bytes():
+            errors.append("The built forwarder is missing from the host")
+        print(f"{args.forwarder.name} forwards {len(forwarded)} names to {args.host.name}")
     for binary in [args.host, *args.plugins]:
         imports = dump(binary, "/imports")
         if re.search(r"^\s*gwca\.dll\s*$", imports, re.I | re.M):

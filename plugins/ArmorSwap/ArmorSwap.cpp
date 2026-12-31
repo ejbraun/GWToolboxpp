@@ -136,14 +136,6 @@ namespace {
     }
 }
 
-#ifndef DBBOX_BUILD
-DLLAPI ToolboxPlugin* ToolboxPluginInstance()
-{
-    static ArmorSwap::Plugin instance;
-    return &instance;
-}
-#endif
-
 namespace ArmorSwap {
     void Plugin::Initialize(
         ImGuiContext* context,

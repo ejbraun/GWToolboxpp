@@ -698,7 +698,7 @@ void Resources::Download(const std::string& url, AsyncLoadMbCallback callback, v
 
 void Resources::Download(const std::string& url, AsyncLoadMbCallback callback, void* context, std::chrono::seconds cache_duration)
 {
-    EnqueueWorkerTask([url, callback, context, &cache_duration] {
+    EnqueueWorkerTask([url, callback, context, cache_duration] {
         const auto get_cache_modified_time = [](const std::filesystem::path& file_name) -> std::optional<std::filesystem::file_time_type> {
             if (!std::filesystem::exists(file_name)) {
                 return std::optional<std::filesystem::file_time_type>();

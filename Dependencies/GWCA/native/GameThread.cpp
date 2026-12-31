@@ -116,18 +116,19 @@ namespace GW::GameThread {
         LeaveCriticalSection(&g_lock);
     }
 
-    void Enqueue(std::function<void()> function, bool force_enqueue)
+    bool TryEnqueue(std::function<void()> function, bool force_enqueue)
     {
-        if (!function || !g_initialized) return;
+        if (!function || !g_initialized) return false;
         EnterCriticalSection(&g_lock);
         if (!force_enqueue && g_in_game_thread.load(std::memory_order_acquire)) function();
         else g_pending.push_back(std::move(function));
         LeaveCriticalSection(&g_lock);
+        return true;
     }
 
-    void RegisterGameThreadCallback(HookEntry* entry, const GameThreadCallback& callback, int altitude)
+    bool TryRegisterGameThreadCallback(HookEntry* entry, const GameThreadCallback& callback, int altitude)
     {
-        if (!entry || !callback || !g_initialized) return;
+        if (!entry || !callback || !g_initialized) return false;
         EnterCriticalSection(&g_lock);
         auto& callbacks = MutableCallbacks();
         std::erase_if(callbacks, [entry](const CallbackEntry& current) { return current.entry == entry; });
@@ -136,15 +137,32 @@ namespace GW::GameThread {
         });
         callbacks.insert(insertion, CallbackEntry{altitude, entry, callback});
         LeaveCriticalSection(&g_lock);
+        return true;
+    }
+
+    bool TryRemoveGameThreadCallback(HookEntry* entry)
+    {
+        if (!g_initialized) return false;
+        EnterCriticalSection(&g_lock);
+        auto& callbacks = MutableCallbacks();
+        const auto removed = std::erase_if(callbacks, [entry](const CallbackEntry& current) { return current.entry == entry; });
+        LeaveCriticalSection(&g_lock);
+        return removed != 0;
+    }
+
+    void Enqueue(std::function<void()> function, bool force_enqueue)
+    {
+        TryEnqueue(std::move(function), force_enqueue);
+    }
+
+    void RegisterGameThreadCallback(HookEntry* entry, const GameThreadCallback& callback, int altitude)
+    {
+        TryRegisterGameThreadCallback(entry, callback, altitude);
     }
 
     void RemoveGameThreadCallback(HookEntry* entry)
     {
-        if (!g_initialized) return;
-        EnterCriticalSection(&g_lock);
-        auto& callbacks = MutableCallbacks();
-        std::erase_if(callbacks, [entry](const CallbackEntry& current) { return current.entry == entry; });
-        LeaveCriticalSection(&g_lock);
+        TryRemoveGameThreadCallback(entry);
     }
 
     bool IsInGameThread()

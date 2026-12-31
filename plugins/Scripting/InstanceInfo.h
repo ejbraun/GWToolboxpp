@@ -44,7 +44,7 @@ private:
 
     InstanceInfo() = default;
     void resetRuntime();
-    void onMissionProgress(uint8_t id, float filled, bool created);
+    void onMissionProgress(uint32_t id, float filled, bool created);
     std::unordered_map<GW::AgentID, std::wstring> decodedAgentNames;
     std::unordered_map<uint32_t, std::wstring> decodedItemNames;
     std::unordered_map<int, GW::AgentID> storedTargets;
@@ -56,6 +56,6 @@ private:
     uint64_t decodeGeneration = 0;
     mutable std::mutex missionProgressMutex;
     bool trackingMissionProgress = false;
-    std::optional<uint8_t> missionProgressId;
+    std::optional<uint32_t> missionProgressId;
     std::optional<float> missionProgress;
 };

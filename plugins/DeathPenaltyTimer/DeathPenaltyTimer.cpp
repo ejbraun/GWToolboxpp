@@ -15,13 +15,6 @@
 
 #include <WICTextureLoader/WICTextureLoader9.h>
 
-#ifndef DBBOX_BUILD
-DLLAPI ToolboxPlugin* ToolboxPluginInstance()
-{
-    static DeathPenaltyTimer instance;
-    return &instance;
-}
-#endif
 
 namespace 
 {
@@ -183,10 +176,8 @@ void DeathPenaltyTimer::drawCircleSegment(float circlePortion, float thickness) 
 DeathPenaltyTimer::DeathPenaltyTimer() 
 {
     show_closebutton = false;
-    show_title = false;
+    show_titlebar = false;
     can_show_in_main_window = true;
-    can_collapse = false;
-    can_close = false;
     show_menubutton = false;
     is_resizable = false;
 }
@@ -194,7 +185,7 @@ DeathPenaltyTimer::DeathPenaltyTimer()
 
 void DeathPenaltyTimer::Update(float delta)
 {
-    ToolboxUIPlugin::Update(delta);
+    Parent::Update(delta);
 
     const auto player = GW::Agents::GetControlledCharacter();
     if (!player) return;
@@ -209,7 +200,7 @@ void DeathPenaltyTimer::Update(float delta)
 
 void DeathPenaltyTimer::Draw(IDirect3DDevice9* pDevice)
 {
-    if (!GetVisiblePtr() || !*GetVisiblePtr())
+    if (!visible)
         return;
 
     const auto msSinceRevive = std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now() - lastRevive).count();
@@ -219,7 +210,7 @@ void DeathPenaltyTimer::Draw(IDirect3DDevice9* pDevice)
     const auto thickness = radius / 5;
     ImGui::SetNextWindowSize(ImVec2(2 * radius + thickness, 2 * radius + thickness));
     SetNextWindowCenter(ImGuiCond_FirstUseEver);
-    if (ImGui::Begin(Name(), nullptr, GetWinFlags() | ImGuiWindowFlags_NoBackground)) 
+    if (ImGui::Begin(Name(), nullptr, GetWinFlags() | ImGuiWindowFlags_NoResize | ImGuiWindowFlags_NoCollapse | ImGuiWindowFlags_NoTitleBar | ImGuiWindowFlags_NoBackground)) 
     {
         const auto circlePortion = (float)msSinceRevive / 15'000;
         drawCircleSegment(circlePortion, thickness);
@@ -227,9 +218,8 @@ void DeathPenaltyTimer::Draw(IDirect3DDevice9* pDevice)
     ImGui::End();
 }
 
-void DeathPenaltyTimer::DrawSettings()
+void DeathPenaltyTimer::DrawSettingsInternal()
 {
-    ToolboxUIPlugin::DrawSettings();
 
     ImGui::DragFloat("Indicator radius", &radius, 0.1f, 32.f, 150.f, "%1.f");
     ImGui::ColorEdit3("Border color", reinterpret_cast<float*>(&color));
@@ -250,9 +240,9 @@ void DeathPenaltyTimer::DrawSettings()
     ImGui::Text("Version 1.1.3");
 }
 
-void DeathPenaltyTimer::LoadSettings(const wchar_t* folder)
+void DeathPenaltyTimer::LoadSettings(SettingsDoc& doc, ToolboxIni* legacy)
 {
-    ToolboxUIPlugin::LoadSettings(folder);
+    Parent::LoadSettings(doc, legacy);
 
     LoadSetting(VAR_NAME(radius), radius);
     LoadSetting("BorderColorR", color.x);
@@ -268,7 +258,7 @@ void DeathPenaltyTimer::LoadSettings(const wchar_t* folder)
     LoadSetting(VAR_NAME(imageSizeIndex), imageSizeIndex);
 }
 
-void DeathPenaltyTimer::SaveSettings(const wchar_t* folder)
+void DeathPenaltyTimer::SaveSettings(SettingsDoc& doc)
 {
     SaveSetting(VAR_NAME(radius), radius);
     SaveSetting("BorderColorR", color.x);
@@ -283,12 +273,13 @@ void DeathPenaltyTimer::SaveSettings(const wchar_t* folder)
     SaveSetting(VAR_NAME(fontSizeIndex), fontSizeIndex);
     SaveSetting(VAR_NAME(imageSizeIndex), imageSizeIndex);
 
-    ToolboxUIPlugin::SaveSettings(folder);
+    Parent::SaveSettings(doc);
 }
 
-void DeathPenaltyTimer::Initialize(ImGuiContext* ctx, ImGuiAllocFns allocator_fns, HMODULE toolbox_dll)
+void DeathPenaltyTimer::Initialize()
 {
-    ToolboxUIPlugin::Initialize(ctx, allocator_fns, toolbox_dll);
+    Parent::Initialize();
+    has_titlebar = has_closebutton = false;
     releaseTexture();
     textureLoadingFailed = false;
 
@@ -306,11 +297,11 @@ void DeathPenaltyTimer::Initialize(ImGuiContext* ctx, ImGuiAllocFns allocator_fn
 void DeathPenaltyTimer::SignalTerminate()
 {
     GW::StoC::RemovePostCallback<GW::Packet::StoC::InstanceLoadFile>(&InstanceLoadFile_Entry);
-    ToolboxUIPlugin::SignalTerminate();
+    Parent::SignalTerminate();
 }
 
 void DeathPenaltyTimer::Terminate()
 {
     releaseTexture();
-    ToolboxUIPlugin::Terminate();
+    Parent::Terminate();
 }

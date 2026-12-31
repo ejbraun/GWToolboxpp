@@ -1,6 +1,8 @@
 add_library(plugin_base INTERFACE)
 target_sources(plugin_base INTERFACE
     "plugins/Base/dllmain.cpp"
+    "plugins/Base/PluginApi.cpp"
+    "GWToolboxdll/PluginApi.h"
     "plugins/Base/stl.h"
     "plugins/Base/ToolboxPlugin.h"
     "plugins/Base/ToolboxPlugin.cpp"
@@ -93,39 +95,15 @@ endif()
 add_tb_plugin(DBBox ${DBBOX_PLUGIN_VERSION})
 
 set(DBBOX_FEATURES
-    AgentPopTimer
-    ArmorSwap
-    ChestOpener
-    DeathPenaltyTimer
     DhuumCalculator
-    Dialogs
-    HeartbeatPlugin
-    LootNotifier
     PartyReorder
     PitsSoulsWindow
-    ProjectileIndicator
-    ShadowstepPredictor
-    SkinChanger
-    Slowload
-    SpeedrunScriptingTools
-    TargetDetector
     TacticalMinimap
     TrackerAdvanced)
 
 set(DBBOX_SOURCES
     "${PROJECT_SOURCE_DIR}/plugins/Base/AsyncStringDecoder.cpp"
-    "${PROJECT_SOURCE_DIR}/plugins/Base/AsyncStringDecoder.h"
-    "${PROJECT_SOURCE_DIR}/plugins/Base/BackupManager.cpp"
-    "${PROJECT_SOURCE_DIR}/plugins/Base/BackupManager.h"
-    "${PROJECT_SOURCE_DIR}/plugins/Base/Pathing.cpp"
-    "${PROJECT_SOURCE_DIR}/plugins/Base/Pathing.h"
-    "${PROJECT_SOURCE_DIR}/plugins/Base/Rendering.cpp"
-    "${PROJECT_SOURCE_DIR}/plugins/Base/Rendering.h")
-
-file(GLOB SCRIPTING_SOURCES CONFIGURE_DEPENDS
-    "${PROJECT_SOURCE_DIR}/plugins/Scripting/*.h"
-    "${PROJECT_SOURCE_DIR}/plugins/Scripting/*.cpp")
-list(APPEND DBBOX_SOURCES ${SCRIPTING_SOURCES})
+    "${PROJECT_SOURCE_DIR}/plugins/Base/AsyncStringDecoder.h")
 
 foreach(FEATURE IN LISTS DBBOX_FEATURES)
     file(GLOB FEATURE_SOURCES CONFIGURE_DEPENDS
@@ -136,10 +114,6 @@ foreach(FEATURE IN LISTS DBBOX_FEATURES)
 endforeach()
 
 target_sources(DBBox PRIVATE ${DBBOX_SOURCES})
-find_path(DBBOX_EARCUT_INCLUDE_DIR "mapbox/earcut.hpp" REQUIRED)
-target_include_directories(DBBox PRIVATE
-    "${PROJECT_SOURCE_DIR}/plugins/Scripting"
-    "${DBBOX_EARCUT_INCLUDE_DIR}")
 target_compile_definitions(DBBox PRIVATE DBBOX_BUILD)
 target_compile_options(DBBox PRIVATE "/FI${PROJECT_SOURCE_DIR}/plugins/Base/stl.h")
 target_link_libraries(DBBox PRIVATE directxtexloader)

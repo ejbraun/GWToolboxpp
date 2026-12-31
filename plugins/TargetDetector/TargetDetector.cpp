@@ -18,14 +18,6 @@
 #include <DirectXMath.h>
 #include <numbers>
 
-#ifndef DBBOX_BUILD
-DLLAPI ToolboxPlugin* ToolboxPluginInstance()
-{
-    static TargetDetector instance;
-    return &instance;
-}
-#endif
-
 namespace {
     constexpr auto MarkTargetDelay = std::chrono::milliseconds(50);
     constexpr uint32_t MaximumMarkAttempts = 51;
@@ -249,8 +241,7 @@ void TargetDetector::SignalTerminate()
 void TargetDetector::Terminate()
 {
     initialized_ = false;
-    runtime_.clear();
-    objectives_.clear();
+    // SCTools retains this object across feature toggles within the same instance.
     ToolboxPlugin::Terminate();
 }
 
@@ -342,24 +333,11 @@ bool TargetDetector::ObjectivesMatch(const Zone& zone) const
     });
 }
 
-std::vector<uint32_t> TargetDetector::MatchingTargets(const Zone& zone) const
+bool TargetDetector::Zone::MarksTargets() const
 {
-    std::vector<uint32_t> result;
-    const auto agents = GW::Agents::GetAgentArray();
-    if (!agents || !agents->valid()) {
-        return result;
-    }
-    for (const auto agent : *agents) {
-        const auto living = agent ? agent->GetAsAgentLiving() : nullptr;
-        if (!living
-            || !living->GetIsAlive()
-            || !std::ranges::contains(zone.model_ids, static_cast<uint32_t>(living->player_number))
-            || !Contains(zone, living->pos)) {
-            continue;
-        }
-        result.push_back(living->agent_id);
-    }
-    return result;
+    return std::ranges::any_of(actions, [](const auto& action) {
+        return action.enabled && action.type == ActionType::MarkTargets;
+    });
 }
 
 bool TargetDetector::IsFullyVisible(const Zone& zone) const
@@ -386,48 +364,75 @@ bool TargetDetector::IsFullyVisible(const Zone& zone) const
 
 void TargetDetector::EvaluateZones(const float delta)
 {
-    const auto map_id = static_cast<uint32_t>(GW::Map::GetMapID());
+    const auto ready = [this](const Zone& zone, const float elapsed) {
+        return (zone.trigger_condition == TriggerCondition::FullyVisibleOrTimeout && elapsed >= zone.trigger_timeout)
+            || IsFullyVisible(zone);
+    };
+    scan_zones_.clear();
     for (auto index = size_t{0}; index < zones_.size(); ++index) {
         const auto& zone = zones_[index];
         auto& runtime = runtime_[index];
-        if (!zone.enabled || runtime.triggered || zone.map_id != map_id || !ObjectivesMatch(zone)) {
-            continue;
-        }
-        const auto targets = MatchingTargets(zone);
-        if (targets.empty()) {
+        if (runtime.triggered || !zone.enabled || zone.map_id != last_map_id_ || zone.model_ids.empty() || !ObjectivesMatch(zone)) {
             continue;
         }
         if (!runtime.detection_elapsed) {
+            scan_zones_.push_back(index);
+            continue;
+        }
+        *runtime.detection_elapsed += std::max(0.f, delta);
+        if (!ready(zone, *runtime.detection_elapsed)) continue;
+        if (zone.MarksTargets()) {
+            // More of the patrol may have entered range since the first sighting.
+            scan_zones_.push_back(index);
+            continue;
+        }
+        std::erase_if(runtime.targets, [&zone](const auto id) {
+            const auto agent = GW::Agents::GetAgentByID(id);
+            const auto living = agent ? agent->GetAsAgentLiving() : nullptr;
+            return !living || !living->GetIsAlive()
+                || !std::ranges::contains(zone.model_ids, static_cast<uint32_t>(living->player_number));
+        });
+        TriggerZone(index);
+    }
+
+    if (scan_zones_.empty()) return;
+    const auto agents = GW::Agents::GetAgentArray();
+    if (!agents || !agents->valid()) return;
+    for (const auto index : scan_zones_) runtime_[index].targets.clear();
+    for (const auto agent : *agents) {
+        const auto living = agent ? agent->GetAsAgentLiving() : nullptr;
+        if (!living || !living->GetIsAlive()) continue;
+        for (const auto index : scan_zones_) {
+            const auto& zone = zones_[index];
+            if (std::ranges::contains(zone.model_ids, static_cast<uint32_t>(living->player_number)) && Contains(zone, living->pos)) {
+                runtime_[index].targets.push_back(living->agent_id);
+            }
+        }
+    }
+    for (const auto index : scan_zones_) {
+        auto& runtime = runtime_[index];
+        if (!runtime.detection_elapsed) {
+            if (runtime.targets.empty()) continue;
             runtime.detection_elapsed = 0.f;
+            if (!ready(zones_[index], 0.f)) continue;
         }
-        else {
-            *runtime.detection_elapsed += std::max(0.f, delta);
-        }
-        const auto timeout = zone.trigger_condition == TriggerCondition::FullyVisibleOrTimeout
-            && *runtime.detection_elapsed >= zone.trigger_timeout;
-        if (IsFullyVisible(zone) || timeout) {
-            TriggerZone(index, targets);
-        }
+        TriggerZone(index);
     }
 }
 
-void TargetDetector::TriggerZone(const size_t index, const std::vector<uint32_t>& targets)
+void TargetDetector::TriggerZone(const size_t index)
 {
     auto& runtime = runtime_[index];
     runtime.triggered = true;
-    runtime.targets = targets;
     const auto& zone = zones_[index];
     if (zone.log_when_triggered) {
         WriteLocal(zone.name + " - Trigger zone fired");
     }
-    ExecuteActions(zone, targets);
+    ExecuteActions(zone, runtime.targets);
 }
 
 void TargetDetector::ExecuteActions(const Zone& zone, const std::vector<uint32_t>& targets)
 {
-    if (targets.empty()) {
-        return;
-    }
     const auto selection_action = std::ranges::any_of(zone.actions, [](const auto& action) {
         return action.enabled && action.type == ActionType::SelectTarget;
     });
@@ -437,6 +442,7 @@ void TargetDetector::ExecuteActions(const Zone& zone, const std::vector<uint32_t
         }
         switch (action.type) {
             case ActionType::MarkTargets:
+                if (targets.empty()) break;
                 if (pending_marks_.empty()) {
                     mark_restore_target_ = selection_action ? targets.front() : GW::Agents::GetTargetId();
                     mark_attempts_ = 0;
@@ -449,6 +455,7 @@ void TargetDetector::ExecuteActions(const Zone& zone, const std::vector<uint32_t
                 }
                 break;
             case ActionType::PingTarget: {
+                if (targets.empty()) break;
                 auto packet = GW::UI::UIPacket::kSendCallTarget{
                     .call_type = GW::CallTargetType::AttackingOrTargetting,
                     .agent_id = targets.front(),
@@ -457,7 +464,7 @@ void TargetDetector::ExecuteActions(const Zone& zone, const std::vector<uint32_t
                 break;
             }
             case ActionType::SelectTarget:
-                GW::Agents::ChangeTarget(targets.front());
+                if (!targets.empty()) GW::Agents::ChangeTarget(targets.front());
                 break;
             case ActionType::PartyChat: {
                 const auto message = PluginUtils::StringToWString(action.message);
@@ -602,11 +609,8 @@ void TargetDetector::UpdateAggroOrigin(const float delta)
     for (auto index = size_t{0}; index < zones_.size(); ++index) {
         const auto& zone = zones_[index];
         auto& zone_runtime = runtime_[index];
-        const auto has_mark_action = std::ranges::any_of(zone.actions, [](const auto& action) {
-            return action.enabled && action.type == ActionType::MarkTargets;
-        });
-        if (!zone_runtime.triggered || zone_runtime.aggro_consumed
-            || !zone.aggro_origin_enabled || !has_mark_action || !SkillFilterMatches(zone)) {
+        if (!zone_runtime.triggered || zone_runtime.aggro_consumed || zone_runtime.targets.empty()
+            || !zone.aggro_origin_enabled || !zone.MarksTargets() || !SkillFilterMatches(zone)) {
             continue;
         }
         auto initial = snapshot(zone_runtime.targets);
@@ -646,32 +650,31 @@ uint32_t TargetDetector::AggroColor(const float distance, const float alpha)
 
 size_t TargetDetector::TerrainSignature() const
 {
-    auto signature = std::hash<uint32_t>{}(static_cast<uint32_t>(GW::Map::GetMapID()));
+    const auto map_id = static_cast<uint32_t>(GW::Map::GetMapID());
+    auto signature = std::hash<uint32_t>{}(map_id);
     const auto combine = [&signature](const auto value) {
         const auto hash = std::hash<std::decay_t<decltype(value)>>{}(value);
         signature ^= hash + 0x9e3779b9u + (signature << 6) + (signature >> 2);
     };
     combine(show_preview_);
-    for (auto index = size_t{0}; index < zones_.size(); ++index) {
-        const auto& zone = zones_[index];
-        combine(zone.map_id);
-        combine(zone.enabled);
-        combine(static_cast<uint8_t>(zone.zone_type));
-        combine(zone.center_x);
-        combine(zone.center_y);
-        combine(zone.radius);
-        combine(zone.aggro_origin_enabled);
-        combine(zone.aggro_origin_render_terrain);
-        combine(SkillFilterMatches(zone));
-        for (const auto& point : zone.polygon) {
-            combine(point.x);
-            combine(point.y);
-            combine(point.zplane);
+    if (show_preview_) {
+        for (const auto& zone : zones_) {
+            if (!zone.enabled || zone.map_id != map_id) continue;
+            combine(static_cast<uint8_t>(zone.zone_type));
+            combine(zone.center_x);
+            combine(zone.center_y);
+            combine(zone.radius);
+            for (const auto& point : zone.polygon) {
+                combine(point.x);
+                combine(point.y);
+                combine(point.zplane);
+            }
         }
     }
     combine(aggro_.active);
-    if (aggro_.active) {
+    if (aggro_.active && aggro_.zone_index < zones_.size()) {
         combine(aggro_.zone_index);
+        combine(zones_[aggro_.zone_index].aggro_origin_render_terrain);
         combine(aggro_.origin.x);
         combine(aggro_.origin.y);
         combine(aggro_.origin.zplane);
@@ -724,7 +727,7 @@ void TargetDetector::RebuildTerrainPreview()
 
 void TargetDetector::Draw(IDirect3DDevice9* device)
 {
-    if (terminating_ || !GW::Map::GetIsMapLoaded()) {
+    if (terminating_ || (!show_preview_ && !aggro_.active) || !GW::Map::GetIsMapLoaded()) {
         if (terrain_preview_present_) RenderingUtils::clearDrawingList(this);
         terrain_preview_present_ = false;
         terrain_signature_valid_ = false;
@@ -742,7 +745,7 @@ void TargetDetector::Draw(IDirect3DDevice9* device)
 void TargetDetector::RenderMinimap(
     IDirect3DDevice9* device, const MinimapRenderContext& context)
 {
-    if (terminating_ || !GW::Map::GetIsMapLoaded()) {
+    if (terminating_ || (!show_preview_ && !aggro_.active) || !GW::Map::GetIsMapLoaded()) {
         return;
     }
     device->SetTexture(0, nullptr);
@@ -848,6 +851,7 @@ void TargetDetector::DrawSettings()
         "Automatically triggers configured actions when target agents are detected inside trigger zones.");
     ImGui::Checkbox("Show trigger zones preview", &show_preview_);
     ImGui::Checkbox("Minimap rotates with camera", &minimap_rotation_enabled_);
+    ImGui::BeginDisabled(!initialized_ || terminating_);
     if (ImGui::Button("Clear Current Marks")) {
         GW::Chat::SendChat('/', "marktarget clearall");
         RestoreMarkedTarget();
@@ -858,6 +862,7 @@ void TargetDetector::DrawSettings()
         mark_restore_pending_ = false;
         aggro_ = {};
     }
+    ImGui::EndDisabled();
     ImGui::Separator();
     if (ImGui::Button("Add Trigger Zone")) {
         zones_.push_back({.name = "New Trigger Zone", .map_id = static_cast<uint32_t>(GW::Map::GetMapID())});
@@ -1080,9 +1085,16 @@ void TargetDetector::LoadSettings(const wchar_t* folder)
     ToolboxPlugin::LoadSettings(folder);
     LoadSetting("show_preview_", show_preview_);
     LoadSetting("minimap_rotation_enabled_", minimap_rotation_enabled_);
-    LoadSetting("zones", zones_);
-    if (zones_.empty()) zones_ = DefaultZones();
-    ResetInstance();
+    std::vector<Zone> zones;
+    LoadSetting("zones", zones);
+    if (zones.empty()) zones = DefaultZones();
+    if (zones != zones_) {
+        zones_ = std::move(zones);
+        ResetInstance();
+    }
+    else {
+        SyncRuntime();
+    }
 }
 
 void TargetDetector::SaveSettings(const wchar_t* folder)

@@ -1,6 +1,9 @@
 #pragma once
 
 #include <GWCA/GameContainers/Array.h>
+#ifdef GWCA_NATIVE
+#include <GWCA/GameContainers/Hash.h>
+#endif
 #include <GWCA/Constants/ItemIDs.h>
 
 namespace GW {
@@ -213,19 +216,31 @@ namespace GW {
             };
         };
         /* +h0084 */ uint32_t active_weapon_set;
+#ifdef GWCA_NATIVE
+        /* +h0088 */ uint32_t h0088; // Pointer to the PvP equipment asked of the server, 0 until it is
+        /* +h008C */ uint32_t flags; // 0x1 = set at creation: the weapon sets are not kept for this inventory
+        /* +h0090 */ uint32_t gold_character;
+        /* +h0094 */ uint32_t gold_storage;
+        /* +h0098 */ THashLink<Inventory> next; // ItemContext::inventory_table
+#else
         /* +h0088 */ uint32_t h0088[2];
         /* +h0090 */ uint32_t gold_character;
         /* +h0094 */ uint32_t gold_storage;
         /* +0x098 */ uint32_t cached_hash;  // at m_slotSize offset
         /* +0x09C */ uint32_t next_offset;  // = 0x9c
         /* +0x0A0 */ Inventory* next;       // chain pointer
-
+#endif
         [[nodiscard]] uint32_t inventory_id() const
         {
             return (uint32_t)unused_bag; // Fucked ourselves with this one; bag ids depend on the array starting at the inventory id...
         }
     };
+#ifdef GWCA_NATIVE
+    static_assert(offsetof(Inventory, next) == 0x98);
+    static_assert(sizeof(Inventory) == 0xac, "struct Inventory has incorrect size");
+#else
     static_assert(sizeof(Inventory) == 0xa4, "struct Inventory has incorrect size");
+#endif
 
     // Static struct for info about available item upgrade info, used for PvP Equipment window
     struct PvPItemUpgradeInfo {

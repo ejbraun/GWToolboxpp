@@ -1,4 +1,4 @@
-#include <ProjectileIndicator.h>
+#include "ProjectileIndicator.h"
 
 #include <PluginUtils.h>
 #include <Rendering.h>
@@ -14,14 +14,6 @@
 #include <GWCA/GameEntities/Skill.h>
 
 #include <GWCA/Packets/StoC.h>
-
-#ifndef DBBOX_BUILD
-DLLAPI ToolboxPlugin* ToolboxPluginInstance()
-{
-    static ProjectileIndicator instance;
-    return &instance;
-}
-#endif
 
 namespace 
 {
@@ -45,11 +37,11 @@ std::string ProjectileIndicator::GetSkillName(const GW::Constants::SkillID id)
     if (const auto it = decodedSkillNames.find(id); it != decodedSkillNames.end()) {
         return PluginUtils::WStringToString(it->second);
     }
+    if (terminating) return std::format("Skill {}", static_cast<uint32_t>(id));
 
+    if (static_cast<uint32_t>(id) > static_cast<uint32_t>(GW::Constants::SkillID::Dhuums_Covenant_Broken)) return {};
     const auto skillData = GW::SkillbarMgr::GetSkillConstantData(id);
-    if (!skillData || static_cast<uint32_t>(id) > static_cast<uint32_t>(GW::Constants::SkillID::Dhuums_Covenant_Broken)) {
-        return {};
-    }
+    if (!skillData) return {};
 
     wchar_t encoded[8]{};
     if (!GW::UI::UInt32ToEncStr(skillData->name, encoded, _countof(encoded))) {
@@ -106,6 +98,7 @@ void ProjectileIndicator::SignalTerminate()
 {
     terminating = true;
     GW::StoC::RemoveCallback<GW::Packet::StoC::AgentProjectileLaunched>(&projectileHook);
+    RenderingUtils::clearDrawingList(this);
     ToolboxUIPlugin::SignalTerminate();
 }
 
@@ -116,7 +109,6 @@ bool ProjectileIndicator::CanTerminate()
 
 void ProjectileIndicator::Terminate()
 {
-    RenderingUtils::clearDrawingList(this);
     decodedSkillNames.clear();
     ToolboxUIPlugin::Terminate();
 }
@@ -145,7 +137,7 @@ void ProjectileIndicator::DrawSettings()
             ImGui::Bullet();
             if (ImGui::Button("X", ImVec2(20, 20)))toErase = it;
             ImGui::SameLine();
-            ImGui::Text(GetSkillName(*it).c_str());
+            ImGui::TextUnformatted(GetSkillName(*it).c_str());
             ImGui::SameLine();
             ImGui::PushItemWidth(100.f);
             ImGui::InputInt("", reinterpret_cast<int*>(&*it), 0);
@@ -239,11 +231,7 @@ void ProjectileIndicator::LoadSettings(const wchar_t* folder)
     {
         std::vector<decltype(type)> result;
         std::istringstream iss(std::string{input});
-        std::string item;
-        while (std::getline(iss, item, ' ')) 
-        {
-            result.push_back((decltype(type))std::stoi(item));
-        }
+        for (auto item = 0; iss >> item;) result.push_back(static_cast<decltype(type)>(item));
         return result;
     };
 

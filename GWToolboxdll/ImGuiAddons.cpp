@@ -260,28 +260,25 @@ namespace ImGui {
             }
             return;
         }
-        static bool was_enter_down = true, was_escape_down = true;
+        static double appeared_at = 0.0;
         if (ImGui::IsWindowAppearing()) {
-            was_enter_down = ImGui::IsKeyDown(ImGuiKey_Enter);
-            was_escape_down = ImGui::IsKeyDown(ImGuiKey_Escape);
+            appeared_at = ImGui::GetTime();
         }
-        bool is_enter_down = ImGui::IsKeyDown(ImGuiKey_Enter);
-        bool is_escape_down = ImGui::IsKeyDown(ImGuiKey_Escape);
+        // The Enter that sent a chat command can reach ImGui after the dialog it opened.
+        const auto accepts_keys = ImGui::GetTime() - appeared_at > 0.25;
         ImGui::TextUnformatted(imguiaddons_confirm_dialog_message.c_str());
 
-        if (ImGui::Button("Yes", ImVec2(120, 0)) || (!was_enter_down && is_enter_down)) {
+        if (ImGui::Button("Yes", ImVec2(120, 0)) || (accepts_keys && ImGui::IsKeyPressed(ImGuiKey_Enter, false))) {
             ImGui::CloseCurrentPopup();
             imguiaddons_confirm_dialog_callback(true, imguiaddons_confirm_dialog_wparam);
             imguiaddons_confirm_dialog_callback = nullptr;
         }
         ImGui::SameLine();
-        if (ImGui::Button("No", ImVec2(120, 0)) || (!was_escape_down && is_escape_down)) {
+        if (imguiaddons_confirm_dialog_callback && (ImGui::Button("No", ImVec2(120, 0)) || (accepts_keys && ImGui::IsKeyPressed(ImGuiKey_Escape, false)))) {
             ImGui::CloseCurrentPopup();
             imguiaddons_confirm_dialog_callback(false, imguiaddons_confirm_dialog_wparam);
             imguiaddons_confirm_dialog_callback = nullptr;
         }
-        was_escape_down = is_escape_down;
-        was_enter_down = is_enter_down;
         ImGui::EndPopup();
     }
 

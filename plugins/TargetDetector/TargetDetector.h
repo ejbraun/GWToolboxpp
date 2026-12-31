@@ -37,18 +37,24 @@ public:
         float x = 0.f;
         float y = 0.f;
         uint32_t zplane = 0;
+
+        bool operator==(const Point&) const = default;
     };
 
     struct ObjectiveCondition {
         uint32_t objective_id = 0;
         ObjectiveStatus status = ObjectiveStatus::NotStarted;
         std::string description;
+
+        bool operator==(const ObjectiveCondition&) const = default;
     };
 
     struct Action {
         ActionType type = ActionType::MarkTargets;
         bool enabled = true;
         std::string message;
+
+        bool operator==(const Action&) const = default;
     };
 
     struct Zone {
@@ -71,6 +77,9 @@ public:
         bool aggro_origin_render_minimap = true;
         bool aggro_origin_render_terrain = true;
         std::vector<uint32_t> aggro_origin_skill_ids;
+
+        bool operator==(const Zone&) const = default;
+        [[nodiscard]] bool MarksTargets() const;
     };
 
     TargetDetector() = default;
@@ -111,13 +120,12 @@ private:
     void SyncRuntime();
     void EvaluateZones(float delta);
     void UpdateAggroOrigin(float delta);
-    void TriggerZone(size_t index, const std::vector<uint32_t>& targets);
+    void TriggerZone(size_t index);
     void ExecuteActions(const Zone& zone, const std::vector<uint32_t>& targets);
     void ProcessPendingMarks();
     void RestoreMarkedTarget();
     void RebuildTerrainPreview();
     [[nodiscard]] size_t TerrainSignature() const;
-    [[nodiscard]] std::vector<uint32_t> MatchingTargets(const Zone& zone) const;
     [[nodiscard]] bool ObjectivesMatch(const Zone& zone) const;
     [[nodiscard]] bool Contains(const Zone& zone, const GW::GamePos& point) const;
     [[nodiscard]] bool IsFullyVisible(const Zone& zone) const;
@@ -134,6 +142,7 @@ private:
     GW::HookEntry objective_done_hook_;
     std::vector<Zone> zones_ = DefaultZones();
     std::vector<ZoneRuntime> runtime_;
+    std::vector<size_t> scan_zones_;
     AggroRuntime aggro_;
     std::unordered_map<uint32_t, ObjectiveStatus> objectives_;
     std::deque<uint32_t> pending_marks_;

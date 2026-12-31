@@ -47,10 +47,17 @@
 #include <Modules/PartyBroadcastModule.h>
 #include <Modules/PriceCheckerModule.h>
 #include <Modules/ResignLogModule.h>
+#include <Modules/SCTools.h>
 #include <Modules/TexmodModule.h>
 #include <Modules/SplashScreenModule.h>
 #include <Modules/TextToSpeechModule.h>
 #include <Modules/ToastNotifications.h>
+#include <AgentPopTimer/AgentPopTimer.h>
+#include <DeathPenaltyTimer/DeathPenaltyTimer.h>
+#include <HeartbeatPlugin/HeartbeatPlugin.h>
+#include <LootNotifier/LootNotifier.h>
+#include <SkinChanger/SkinChanger.h>
+#include <Dialogs/Dialogs.h>
 #include <Modules/VendorFix.h>
 #include <Widgets/VanquishMapOverlayWidget.h>
 #include <Windows/AccountInventoryWindow.h>
@@ -174,6 +181,9 @@ namespace {
         PartyWindowModule::Instance(),
         //HeroPanelPositionModule::Instance(),
         ToastNotifications::Instance(),
+        {DialogsWindow::Instance(), false},
+        {SCTools::Instance(), false},
+        {SkinChanger::Instance(), false},
         DiscordModule::Instance(),
         TwitchModule::Instance(),
         TeamspeakModule::Instance(),
@@ -297,6 +307,10 @@ void ToolboxSettings::LoadModules(ToolboxIni* ini)
 #endif
     GWToolbox::ToggleModule(VendorFix::Instance());
     GWToolbox::ToggleModule(AudioSettings::Instance());
+    GWToolbox::ToggleModule(HeartbeatPlugin::Instance());
+    GWToolbox::ToggleModule(AgentPopTimer::Instance());
+    GWToolbox::ToggleModule(DeathPenaltyTimer::Instance());
+    GWToolbox::ToggleModule(LootNotifier::Instance());
 
     for (const auto& m : optional_modules) {
         GWToolbox::ToggleModule(*m.toolbox_module, m.enabled);
@@ -439,6 +453,9 @@ bool ToolboxSettings::LoadGlobalSettings(SettingsDoc& doc, ToolboxIni* legacy)
         const auto found = enabled_modules.find(m.name);
         if (found != enabled_modules.end()) {
             m.enabled = found->second;
+        }
+        else if (m.toolbox_module == &DialogsWindow::Instance() || m.toolbox_module == &SkinChanger::Instance()) {
+            m.enabled = WasEnabledInDBBox(m.name);
         }
         else if (!has_json && legacy) {
             m.enabled = legacy->GetBoolValue(modules_ini_section, m.name, m.enabled);

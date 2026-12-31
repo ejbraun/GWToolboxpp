@@ -1,11 +1,11 @@
 #pragma once
 
-#include <ToolboxUIPlugin.h>
+#include <Modules/PluginSettingsModule.h>
 
 #include <IconsFontAwesome5.h>
 #include <GWCA/GameEntities/Item.h>
 
-struct InventoryItem 
+struct SkinInventoryItem 
 {
     uint32_t modelID = 0;
     std::wstring encodedName;
@@ -14,7 +14,7 @@ struct InventoryItem
 
 struct ItemChange 
 {
-    InventoryItem item;
+    SkinInventoryItem item;
     std::string modelFileID = "0x";
 
     bool enableDyes = false;
@@ -44,20 +44,20 @@ struct MinipetTransmog
     NpcTransmog npcTransmog;
 };
 
-class SkinChanger : public ToolboxPlugin {
+class SkinChanger : public PluginSettingsModule<SkinChanger, ToolboxModule> {
 public:
+    using Parent = PluginSettingsModule<SkinChanger, ToolboxModule>;
     SkinChanger() {}
     ~SkinChanger() override = default;
 
     const char* Name() const override { return "SkinChanger"; }
     const char* Icon() const override { return ICON_FA_PEOPLE_ARROWS; }
 
-    void DrawSettings() override;
-    bool HasSettings() const override { return true; }
-    void LoadSettings(const wchar_t*) override;
-    void SaveSettings(const wchar_t*) override;
+    void DrawSettingsInternal() override;
+    void LoadSettings(SettingsDoc& doc, ToolboxIni* legacy) override;
+    void SaveSettings(SettingsDoc& doc) override;
 
-    void Initialize(ImGuiContext* ctx, ImGuiAllocFns allocator_fns, HMODULE toolbox_dll) override;
+    void Initialize() override;
     void SignalTerminate() override;
     bool CanTerminate() override;
 

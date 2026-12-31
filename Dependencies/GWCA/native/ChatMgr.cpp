@@ -909,32 +909,35 @@ namespace GW::Chat {
         return true;
     }
 
-    void WriteChatF(Channel channel, const wchar_t* format, ...)
+    void WriteChatV(Channel channel, const wchar_t* format, va_list arguments)
     {
         if (!format) return;
-        va_list arguments;
-        va_start(arguments, format);
-#ifdef _MSC_VER
-        const int length = _vscwprintf(format, arguments);
-#else
         va_list measure;
         va_copy(measure, arguments);
+#ifdef _MSC_VER
+        const int length = _vscwprintf(format, measure);
+#else
         const int length = std::vswprintf(nullptr, 0, format, measure);
-        va_end(measure);
 #endif
-        va_end(arguments);
+        va_end(measure);
         if (length < 0) return;
 
         std::vector<wchar_t> buffer(static_cast<size_t>(length) + 1);
-        va_start(arguments, format);
 #ifdef _MSC_VER
         const int written = _vsnwprintf_s(
             buffer.data(), buffer.size(), _TRUNCATE, format, arguments);
 #else
         const int written = std::vswprintf(buffer.data(), buffer.size(), format, arguments);
 #endif
-        va_end(arguments);
         if (written >= 0) WriteChat(channel, buffer.data());
+    }
+
+    void WriteChatF(Channel channel, const wchar_t* format, ...)
+    {
+        va_list arguments;
+        va_start(arguments, format);
+        WriteChatV(channel, format, arguments);
+        va_end(arguments);
     }
 
     void WriteChat(Channel channel, const wchar_t* message,

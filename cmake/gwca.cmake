@@ -4,7 +4,7 @@ set(GWCA_FOLDER "${CMAKE_CURRENT_LIST_DIR}/../Dependencies/GWCA")
 
 find_package(minhook CONFIG REQUIRED)
 
-option(GWTOOLBOX_NATIVE_GWCA "Compile the reconstructed x86 GWCA into GWToolboxdll" OFF)
+option(GWTOOLBOX_NATIVE_GWCA "Compile the reconstructed x86 GWCA into GWToolboxdll" ON)
 if(GWTOOLBOX_NATIVE_GWCA)
     add_subdirectory("${GWCA_FOLDER}/native" "${CMAKE_BINARY_DIR}/Dependencies/GWCA")
     # Plugins already link GWToolboxdll. Give them the same headers without a second copy of GWCA's state.

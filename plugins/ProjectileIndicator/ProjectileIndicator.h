@@ -46,5 +46,5 @@ private:
     std::vector<int> suppressedProjecitileAnimationSources = {};
     std::unordered_map<GW::Constants::SkillID, std::wstring> decodedSkillNames;
     std::vector<SkillNameDecodeContext*> pendingSkillNameDecodes;
-    bool terminating = false;
+    bool terminating = true;
 };

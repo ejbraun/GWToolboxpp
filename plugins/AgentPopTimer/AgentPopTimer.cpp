@@ -1,5 +1,6 @@
 #include "AgentPopTimer.h"
 
+#include <atomic>
 #include <chrono>
 
 #include <Utils/FontLoader.h>
@@ -16,13 +17,6 @@
 
 #include <WICTextureLoader/WICTextureLoader9.h>
 
-#ifndef DBBOX_BUILD
-DLLAPI ToolboxPlugin* ToolboxPluginInstance()
-{
-    static AgentPopTimer instance;
-    return &instance;
-}
-#endif
 
 namespace 
 {
@@ -147,7 +141,8 @@ namespace
         }
     }
 
-    std::chrono::steady_clock::time_point lastMiniPop;
+    constexpr auto popCooldown = std::chrono::seconds(10);
+    constexpr uint32_t PurveyorsBellNameId = 80787;
     GW::HookEntry UseItem_Entry;
     GW::HookEntry InstanceLoadFile_Entry;
 
@@ -170,11 +165,13 @@ namespace
         }
     }
 
-    struct MiniPetStatus {
-        std::optional<uint32_t> poppedMinipetId = std::nullopt;
-        std::chrono::time_point<std::chrono::steady_clock> lastPop = std::chrono::steady_clock::now();
+    struct AgentPop {
+        std::chrono::steady_clock::time_point started{};
+        uint32_t bellModelFileId = 0;
+        uint32_t interaction = 0;
     };
-    MiniPetStatus mpStatus;
+    std::atomic<AgentPop> activePop{};
+    std::optional<uint32_t> poppedMinipetId;
 
     static inline ImVec2 operator+(ImVec2 lhs, ImVec2 rhs) { return {lhs.x + rhs.x, lhs.y + rhs.y}; }
     static inline ImVec2 operator-(ImVec2 lhs, ImVec2 rhs) { return {lhs.x - rhs.x, lhs.y - rhs.y}; }
@@ -202,15 +199,13 @@ namespace
 AgentPopTimer::AgentPopTimer() 
 {
     show_closebutton = false;
-    show_title = false;
+    show_titlebar = false;
     can_show_in_main_window = true;
-    can_collapse = false;
-    can_close = false;
     show_menubutton = false;
     is_resizable = false;
 }
 
-void AgentPopTimer::drawCircleSegment(float circlePortion, float thickness) const
+void AgentPopTimer::drawCircleSegment(float circlePortion, float thickness, IDirect3DTexture9* icon) const
 {
     const auto pos = ImGui::GetCursorScreenPos();
     const auto size = ImVec2(radius * 2, radius * 2);
@@ -258,7 +253,7 @@ void AgentPopTimer::drawCircleSegment(float circlePortion, float thickness) cons
         ImGui::PushStyleColor(ImGuiCol_Text, color);
         ImGui::PushFont(nullptr, static_cast<float>(FontLoader::font_sizes[fontSizeIndex + 3]));
         const auto textSize = ImGui::CalcTextSize(text.c_str());
-        yOffset = showIcon && texture ? (textSize.y + imageSizes[imageSizeIndex].y) / 2 : 0;
+        yOffset = icon ? (textSize.y + imageSizes[imageSizeIndex].y) / 2 : 0;
 
         ImGui::SetCursorPos((size + thickness - textSize) * 0.5f + ImVec2(0, 3*yOffset/4) + offset);
         showBackground ? ImGui::Text(text.c_str()) : TextShadowed(text.c_str());
@@ -267,41 +262,49 @@ void AgentPopTimer::drawCircleSegment(float circlePortion, float thickness) cons
     }
 
     // Icon
-    if (showIcon && texture) 
+    if (icon)
     {
         const auto imageSize = imageSizes[imageSizeIndex];
         ImGui::SetCursorPos((size + thickness - imageSize) * 0.5  - ImVec2(0, yOffset/4) + offset);
-        ImGui::Image((ImTextureID)(intptr_t)*texture, imageSize);
+        ImGui::Image((ImTextureID)(intptr_t)icon, imageSize);
     }
 }
 
 void AgentPopTimer::Draw(IDirect3DDevice9* pDevice)
 {
-    UNREFERENCED_PARAMETER(pDevice);
-    if (!GetVisiblePtr() || !*GetVisiblePtr())
-        return;
+    if (!visible || GW::Map::GetInstanceType() == GW::Constants::InstanceType::Loading) return;
+    const auto pop = activePop.load();
+    const auto elapsed = std::chrono::steady_clock::now() - pop.started;
+    if (elapsed >= popCooldown) return;
 
-    const auto msSincePop = std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now() - mpStatus.lastPop).count();
-    if (msSincePop > 10'000 || GW::Map::GetInstanceType() == GW::Constants::InstanceType::Loading) return;
-    if (!texture && !textureLoadingFailed) loadTexture(pDevice);
+    IDirect3DTexture9* icon = nullptr;
+    if (showIcon) {
+        if (pop.bellModelFileId) {
+            const auto image = Resources::GetItemImage(pop.bellModelFileId, pop.interaction, 0, false);
+            if (image) icon = *image;
+        }
+        else {
+            if (!texture && !textureLoadingFailed) loadTexture(pDevice);
+            if (texture) icon = *texture;
+        }
+    }
 
     const auto thickness = radius / 5;
     ImGui::SetNextWindowSize(ImVec2(2 * (radius + thickness), 2 * (radius + thickness)));
     SetNextWindowCenter(ImGuiCond_FirstUseEver);
     ImGui::PushStyleColor(ImGuiCol_Border, ImVec4(0, 0, 0, 0));
-    if (ImGui::Begin(Name(), nullptr, GetWinFlags() | ImGuiWindowFlags_NoBackground | ImGuiWindowFlags_NoScrollbar)) 
+    if (ImGui::Begin(Name(), nullptr, GetWinFlags() | ImGuiWindowFlags_NoResize | ImGuiWindowFlags_NoCollapse | ImGuiWindowFlags_NoTitleBar | ImGuiWindowFlags_NoBackground | ImGuiWindowFlags_NoScrollbar)) 
     {
-        const auto circlePortion = (float)msSincePop / 10'000;
-        drawCircleSegment(circlePortion, thickness);
+        const auto circlePortion = std::chrono::duration<float>(elapsed) / popCooldown;
+        drawCircleSegment(circlePortion, thickness, icon);
     }
     ImGui::End();
     ImGui::PopStyleColor();
 }
 
-void AgentPopTimer::DrawSettings()
+void AgentPopTimer::DrawSettingsInternal()
 {
-    ToolboxUIPlugin::DrawSettings();
-
+    ImGui::TextWrapped("Tracks Purveyor's Bell, Ghost in the Box and targetable minipets for 10 seconds after use.");
     ImGui::DragFloat("Indicator radius", &radius, 0.1f, 32.f, 150.f, "%1.f");
     ImGui::ColorEdit3("Border color", reinterpret_cast<float*>(&color));
     constexpr const char* fontSizeNames[] = {"Small", "Medium", "Large", "Very large"};
@@ -321,9 +324,9 @@ void AgentPopTimer::DrawSettings()
     ImGui::Text("Version 1.1.3");
 }
 
-void AgentPopTimer::LoadSettings(const wchar_t* folder)
+void AgentPopTimer::LoadSettings(SettingsDoc& doc, ToolboxIni* legacy)
 {
-    ToolboxUIPlugin::LoadSettings(folder);
+    Parent::LoadSettings(doc, legacy);
 
     LoadSetting(VAR_NAME(radius), radius);
     LoadSetting("BorderColorR", color.x);
@@ -339,7 +342,7 @@ void AgentPopTimer::LoadSettings(const wchar_t* folder)
     LoadSetting(VAR_NAME(imageSizeIndex), imageSizeIndex);
 }
 
-void AgentPopTimer::SaveSettings(const wchar_t* folder)
+void AgentPopTimer::SaveSettings(SettingsDoc& doc)
 {
     SaveSetting(VAR_NAME(radius), radius);
     SaveSetting("BorderColorR", color.x);
@@ -354,50 +357,43 @@ void AgentPopTimer::SaveSettings(const wchar_t* folder)
     SaveSetting(VAR_NAME(fontSizeIndex), fontSizeIndex);
     SaveSetting(VAR_NAME(imageSizeIndex), imageSizeIndex);
 
-    ToolboxUIPlugin::SaveSettings(folder);
+    Parent::SaveSettings(doc);
 }
 
-void AgentPopTimer::Initialize(ImGuiContext* ctx, ImGuiAllocFns allocator_fns, HMODULE toolbox_dll)
+void AgentPopTimer::Initialize()
 {
-    ToolboxUIPlugin::Initialize(ctx, allocator_fns, toolbox_dll);
+    Parent::Initialize();
+    has_titlebar = has_closebutton = false;
     releaseTexture();
     textureLoadingFailed = false;
 
-    using namespace std::chrono_literals;
-    mpStatus.poppedMinipetId = std::nullopt;
-    mpStatus.lastPop = std::chrono::steady_clock::now() - 1h;
+    poppedMinipetId.reset();
+    activePop.store({});
 
-    GW::StoC::RegisterPostPacketCallback<GW::Packet::StoC::InstanceLoadFile>(&InstanceLoadFile_Entry, [this](GW::HookStatus*, const GW::Packet::StoC::InstanceLoadFile*) {
-        using namespace std::chrono_literals;
-
-        mpStatus.poppedMinipetId = std::nullopt;
-        mpStatus.lastPop = std::chrono::steady_clock::now() - 1h;
+    GW::StoC::RegisterPostPacketCallback<GW::Packet::StoC::InstanceLoadFile>(&InstanceLoadFile_Entry, [](GW::HookStatus*, const GW::Packet::StoC::InstanceLoadFile*) {
+        poppedMinipetId.reset();
+        activePop.store({});
     });
 
-    GW::UI::RegisterUIMessageCallback(&UseItem_Entry, GW::UI::UIMessage::kSendUseItem, [&](GW::HookStatus*, GW::UI::UIMessage, void* wparam, void*) {
-        if (!wparam) return;
-
-        const auto item = GW::Items::GetItemById((uint32_t)wparam);
+    GW::UI::RegisterUIMessageCallback(&UseItem_Entry, GW::UI::UIMessage::kSendUseItem, [](GW::HookStatus* status, GW::UI::UIMessage, void* wparam, void*) {
+        if (status->blocked || !wparam) return;
+        const auto* item = GW::Items::GetItemById(reinterpret_cast<uint32_t>(wparam));
         if (!item) return;
 
-        const auto isGhostInTheBox = item->model_id == GW::Constants::ItemID::GhostInTheBox;
-        if (!isGhostInTheBox && !isTargetableMiniPet(item->model_id)) return;
-
-        if (mpStatus.poppedMinipetId && mpStatus.poppedMinipetId.value() == item->model_id) {
-            mpStatus.poppedMinipetId = std::nullopt;
+        const auto isMini = isTargetableMiniPet(item->model_id);
+        const auto isBell = item->name_enc && GW::UI::EncStrToUInt32(item->name_enc) == PurveyorsBellNameId;
+        if (!isMini && !isBell && item->model_id != GW::Constants::ItemID::GhostInTheBox) return;
+        if (isBell && GW::Map::GetInstanceType() != GW::Constants::InstanceType::Explorable) return;
+        if (isMini && poppedMinipetId == item->model_id) {
+            poppedMinipetId.reset();
             return;
         }
 
         const auto now = std::chrono::steady_clock::now();
-        if (std::chrono::duration_cast<std::chrono::milliseconds>(now - mpStatus.lastPop).count() < 10'010) {
-            return;
-        }
-        mpStatus.lastPop = now;
-
-        if (!isGhostInTheBox) {
-            mpStatus.poppedMinipetId = item->model_id;
-        }
-    });
+        if (now - activePop.load().started < popCooldown) return;
+        activePop.store({now, isBell ? item->model_file_id : 0u, item->interaction});
+        if (isMini) poppedMinipetId = item->model_id;
+    }, 0x8000);
 }
 
 void AgentPopTimer::SignalTerminate()
@@ -405,11 +401,11 @@ void AgentPopTimer::SignalTerminate()
     GW::StoC::RemovePostCallback<GW::Packet::StoC::InstanceLoadFile>(&InstanceLoadFile_Entry);
     GW::UI::RemoveUIMessageCallback(&UseItem_Entry, GW::UI::UIMessage::kSendUseItem);
 
-    ToolboxUIPlugin::SignalTerminate();
+    Parent::SignalTerminate();
 }
 
 void AgentPopTimer::Terminate()
 {
     releaseTexture();
-    ToolboxUIPlugin::Terminate();
+    Parent::Terminate();
 }

@@ -1,6 +1,6 @@
 #pragma once
 
-#include <ToolboxUIPlugin.h>
+#include <Modules/PluginSettingsModule.h>
 #include <Utils/ToolboxUtils.h>
 
 #include <GWCA/Constants/Constants.h>
@@ -10,8 +10,9 @@ namespace GW::Packet::StoC {
     struct ItemUpdateOwner;
 }
 
-class LootNotifier final : public ToolboxUIPlugin {
+class LootNotifier final : public PluginSettingsModule<LootNotifier> {
 public:
+    using Parent = PluginSettingsModule<LootNotifier>;
     enum class DropFilter : uint8_t {
         All,
         OtherPlayers,
@@ -23,14 +24,17 @@ public:
 
     [[nodiscard]] const char* Name() const override { return "LootNotifier"; }
 
-    void Initialize(ImGuiContext* context, ImGuiAllocFns allocator_fns, HMODULE toolbox_dll) override;
+    void Initialize() override;
+    void RegisterSettingsContent() override;
+    const char* SettingsName() const override { return "Notifications"; }
+    bool CanTerminate() override;
     void SignalTerminate() override;
     void Terminate() override;
     void Update(float delta) override;
     void Draw(IDirect3DDevice9* device) override;
-    void DrawSettings() override;
-    void LoadSettings(const wchar_t* folder) override;
-    void SaveSettings(const wchar_t* folder) override;
+    void DrawSettingsInternal() override;
+    void LoadSettings(SettingsDoc& doc, ToolboxIni* legacy) override;
+    void SaveSettings(SettingsDoc& doc) override;
 
 private:
     struct TrackedItem {
@@ -94,6 +98,7 @@ private:
     std::deque<Drop> drops_;
     std::vector<TrackedItem> tracked_items_;
 
+    bool enabled_ = false;
     bool send_notification_ = false;
     bool send_party_chat_ = true;
     bool show_window_preview_ = false;

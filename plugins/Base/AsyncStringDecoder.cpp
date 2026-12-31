@@ -1,5 +1,9 @@
 #include "AsyncStringDecoder.h"
+#ifdef GWToolboxdll_EXPORTS
+#include <Utils/TextUtils.h>
+#else
 #include "PluginUtils.h"
+#endif
 
 #include <GWCA/Managers/UIMgr.h>
 
@@ -18,7 +22,11 @@ namespace {
     {
         const auto context = static_cast<DecodeContext*>(rawContext);
         try {
+#ifdef GWToolboxdll_EXPORTS
+            const auto text = TextUtils::StripTags(decoded ? decoded : L"");
+#else
             const auto text = PluginUtils::StripTags(decoded ? decoded : L"");
+#endif
             context->completion(decoded ? text.c_str() : nullptr);
         }
         catch (...) {

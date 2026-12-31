@@ -1,24 +1,10 @@
 #include "DBBox.h"
 
 #include <AsyncStringDecoder.h>
-#include <Rendering.h>
 
-#include <AgentPopTimer.h>
-#include <ArmorSwap.h>
-#include <ChestOpener.h>
-#include <DeathPenaltyTimer.h>
 #include <DhuumCalculator.h>
-#include <Dialogs.h>
-#include <HeartbeatPlugin.h>
-#include <LootNotifier.h>
 #include <PartyReorder.h>
 #include <PitsSoulsWindow.h>
-#include <ProjectileIndicator.h>
-#include <ShadowstepPredictor.h>
-#include <SkinChanger.h>
-#include <Slowload.h>
-#include <SpeedrunScriptingTools.h>
-#include <TargetDetector.h>
 #include <TacticalMinimap.h>
 #include <TrackerAdvancedPlugin.h>
 
@@ -41,24 +27,11 @@ DLLAPI ToolboxPlugin* ToolboxPluginChildInstance(const size_t index)
 
 DBBox::DBBox()
 {
-    features_.reserve(18);
-    features_.push_back({"AgentPopTimer", "Agent Pop Timer", [] { return std::make_unique<AgentPopTimer>(); }});
-    features_.push_back({"ArmorSwap", "Armor Swap", [] { return std::make_unique<ArmorSwap::Plugin>(); }});
-    features_.push_back({"ChestOpener", "Chest Opener", [] { return std::make_unique<ChestOpener>(); }});
-    features_.push_back({"DeathPenaltyTimer", "Death Penalty Timer", [] { return std::make_unique<DeathPenaltyTimer>(); }});
+    features_.reserve(5);
     features_.push_back({"DhuumCalculator", "Dhuum Calculator", [] { return std::make_unique<DhuumCalculator>(); }});
-    features_.push_back({"Dialogs", "Dialogs", [] { return std::make_unique<Dialogs>(); }});
-    features_.push_back({"HeartbeatPlugin", "Heartbeat Timer", [] { return std::make_unique<HeartbeatPlugin>(); }});
-    features_.push_back({"LootNotifier", "Loot Notifier", [] { return std::make_unique<LootNotifier>(); }});
     features_.push_back({"PartyReorder", "Party Reorder", [] { return std::make_unique<PartyReorder>(); }});
     features_.push_back({"PitsSoulsWindow", "Pits and Souls", [] { return std::make_unique<PitsSoulsWindow>(); }});
-    features_.push_back({"ProjectileIndicator", "Projectile Indicator", [] { return std::make_unique<ProjectileIndicator>(); }});
-    features_.push_back({"ShadowstepPredictor", "Shadowstep Predictor", [] { return std::make_unique<ShadowstepPredictor>(); }});
-    features_.push_back({"SkinChanger", "Skin Changer", [] { return std::make_unique<SkinChanger>(); }});
-    features_.push_back({"Slowload", "Slowload", [] { return std::make_unique<Slowload>(); }});
-    features_.push_back({"SpeedrunScriptingTools", "Speedrun Scripting Tools", [] { return std::make_unique<SpeedrunScriptingTools>(); }});
     features_.push_back({"TacticalMinimap", "Tactical Minimap", [] { return std::make_unique<TacticalMinimap>(); }, false});
-    features_.push_back({"TargetDetector", "Target Detector", [] { return std::make_unique<TargetDetector>(); }});
     features_.push_back({"TrackerAdvanced", "Tracker Advanced", [] { return std::make_unique<TrackerAdvanced::TrackerAdvancedPlugin>(); }});
 }
 
@@ -155,7 +128,6 @@ bool DBBox::CanTerminate()
 void DBBox::Terminate()
 {
     DrainStoppingFeatures();
-    RenderingUtils::shutdown();
     initialized_ = false;
     settings_loaded_ = false;
     context_ = nullptr;
@@ -241,6 +213,11 @@ void DBBox::SaveSettings(const wchar_t* folder)
 {
     settings_folder_ = folder;
     std::vector<std::string> enabled_features;
+    // Built-in modules still read their original enablement on first use.
+    LoadSetting("enabled_features", enabled_features);
+    std::erase_if(enabled_features, [this](const auto& id) {
+        return std::ranges::contains(features_, id, &Feature::id);
+    });
     for (auto& feature : features_) {
         if (feature.enabled) {
             enabled_features.emplace_back(feature.id);

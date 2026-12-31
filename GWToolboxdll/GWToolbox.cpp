@@ -31,6 +31,7 @@
 #include <Utils/PropSurfaceIndex.h>
 #include <Utils/GuiUtils.h>
 #include <Utils/GWCACompatibility.h>
+#include <Utils/GWCAForwarder.h>
 #include <Utils/TeamBuild.h>
 
 #include <Modules/CameraUnlockModule.h>
@@ -47,6 +48,7 @@
 #include <Modules/ItemDescriptionHandler.h>
 #include <Modules/Resources.h>
 #include <Modules/ToolboxSettings.h>
+#include <Modules/ToSSettings.h>
 #include <Modules/ToolboxTheme.h>
 #include <Modules/TransmoModule.h>
 #include <Modules/Updater.h>
@@ -946,7 +948,7 @@ bool GWToolbox::IsProfilingEnabled()
 bool GWToolbox::ShouldDisableToolbox(GW::Constants::MapID map_id)
 {
     const auto m = GW::Map::GetMapInfo(map_id);
-    return m && m->GetIsPvP();
+    return m && m->type != GW::RegionType::GuildHall && m->GetIsPvP();
 }
 
 bool GWToolbox::IsInitialized()
@@ -996,7 +998,9 @@ DWORD __stdcall GWToolbox::MainLoop(LPVOID module) noexcept
 
         Sleep(160);
 
-#ifndef GWCA_NATIVE
+#ifdef GWCA_NATIVE
+        GWCAForwarder::Unload();
+#else
         UnloadGWCADll();
 #endif
     } __except (EXCEPT_EXPRESSION_ENTRY) {
@@ -1028,6 +1032,12 @@ void GWToolbox::Initialize(LPVOID module)
         gwtoolbox_state = GWToolboxState::Terminated;
         return;
     }
+#ifdef GWCA_NATIVE
+    std::string compatibility_error;
+    if (!GWCAForwarder::Load(dllmodule, Resources::GetPath(L"compatibility", L"gwca.dll"), compatibility_error)) {
+        Log::Log("External plugins unavailable: %s", compatibility_error.c_str());
+    }
+#endif
     Log::InitializeChat();
 
     HookUiRoot();
@@ -1349,7 +1359,7 @@ void GWToolbox::Update(GW::HookStatus*)
             // we wants here to alert the player if he inits GWToolbox++ in a PvP area that it's disabled
             // check here if the player is in a PvP area
             if (ShouldDisableToolbox()) {
-                GW::Chat::WriteChat(GW::Chat::Channel::CHANNEL_GWCA2, L"<c=#FF0000>GWToolbox++ is disabled in PvP areas. (It includes Guild Halls)</c>", GWTOOLBOX_SENDER, true);
+                GW::Chat::WriteChat(GW::Chat::Channel::CHANNEL_GWCA2, L"<c=#FF0000>GWToolbox++ is disabled in PvP areas.</c>", GWTOOLBOX_SENDER, true);
                 GW::Chat::WriteChat(GW::Chat::Channel::CHANNEL_WARNING, L"Toolbox is disabled in PvP areas.", nullptr, true);
             }
         }
@@ -1544,6 +1554,7 @@ void GWToolbox::UpdateInitialising(float)
     ToggleModule(ToolboxTheme::Instance());
     ToggleModule(ItemDescriptionHandler::Instance());
     ToggleModule(ToolboxSettings::Instance());
+    ToggleModule(ToSSettings::Instance());
     ToggleModule(MainWindow::Instance());
     ToggleModule(DialogModule::Instance());
 

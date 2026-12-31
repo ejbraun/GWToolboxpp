@@ -15,7 +15,7 @@ const std::unordered_map<uint16_t, std::string_view>& getModelNames()
         names[(uint16_t)Winnowing] = "Winnowing";
         names[(uint16_t)InfuriatingHeat] = "Infuriating Heat";
         names[(uint16_t)Equinox] = "Equinox";
-        names[(uint16_t)Famine] = "Famine";
+        names[GW::Constants::ModelID::Famine] = "Famine";
         names[(uint16_t)FrozenSoil] = "Frozen Soil";
         names[(uint16_t)Quicksand] = "Quicksand";
         names[(uint16_t)Lacerate] = "Lacerate";

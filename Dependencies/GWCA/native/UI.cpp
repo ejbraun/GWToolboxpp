@@ -1069,15 +1069,21 @@ namespace GW::UI {
         TrackModuleOwnedUIEntry(entry);
     }
 
+    bool TryRemoveFrameUIMessageCallback(HookEntry* entry)
+    {
+        if (!entry) return false;
+        const std::scoped_lock lock(g_callback_mutex);
+        auto removed = false;
+        for (auto& [id, callbacks] : g_frame_callbacks) {
+            if (std::erase_if(callbacks, [entry](const auto& current) { return current.entry == entry; }))
+                removed = true;
+        }
+        return removed;
+    }
+
     void RemoveFrameUIMessageCallback(HookEntry* entry)
     {
-        if (!entry) return;
-        const std::scoped_lock lock(g_callback_mutex);
-        for (auto& [id, callbacks] : g_frame_callbacks) {
-            const auto found = std::find_if(callbacks.begin(), callbacks.end(),
-                [entry](const auto& current) { return current.entry == entry; });
-            if (found != callbacks.end()) callbacks.erase(found);
-        }
+        TryRemoveFrameUIMessageCallback(entry);
     }
 
     void RegisterCreateUIComponentCallback(HookEntry* entry,
@@ -1090,13 +1096,16 @@ namespace GW::UI {
         TrackModuleOwnedUIEntry(entry);
     }
 
+    bool TryRemoveCreateUIComponentCallback(HookEntry* entry)
+    {
+        if (!entry) return false;
+        const std::scoped_lock lock(g_callback_mutex);
+        return std::erase_if(g_create_callbacks, [entry](const auto& current) { return current.entry == entry; }) != 0;
+    }
+
     void RemoveCreateUIComponentCallback(HookEntry* entry)
     {
-        if (!entry) return;
-        const std::scoped_lock lock(g_callback_mutex);
-        const auto found = std::find_if(g_create_callbacks.begin(), g_create_callbacks.end(),
-            [entry](const auto& current) { return current.entry == entry; });
-        if (found != g_create_callbacks.end()) g_create_callbacks.erase(found);
+        TryRemoveCreateUIComponentCallback(entry);
     }
 
     Vec2f FramePosition::GetViewportScale(const Frame* frame) const

@@ -79,7 +79,7 @@ std::optional<float> InstanceInfo::getInstanceProgress() const
     return missionProgress;
 }
 
-void InstanceInfo::onMissionProgress(const uint8_t id, const float filled, const bool created)
+void InstanceInfo::onMissionProgress(const uint32_t id, const float filled, const bool created)
 {
     const auto lock = std::scoped_lock(missionProgressMutex);
     if (!trackingMissionProgress || (!created && missionProgressId && *missionProgressId != id)) return;

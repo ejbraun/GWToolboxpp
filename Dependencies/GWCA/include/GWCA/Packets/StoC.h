@@ -1,5 +1,9 @@
 #pragma once
 
+#ifdef GWCA_NATIVE
+#include "../../../sdk/include/GWCA/Packets/StoC.h"
+#else
+
 #include <GWCA/Packets/Opcodes.h>
 #include <GWCA/GameContainers/GamePos.h>
 
@@ -106,7 +110,7 @@ namespace GW {
                 /* +h0000 */ uint32_t agent_id;
                 /* +h0004 */ uint32_t agent_type; // Bitwise field. 0x20000000 = NPC | PlayerNumber, 0x30000000 = Player | PlayerNumber, 0x00000000 = Signpost
                 /* +h0008 */ uint32_t type; // byte, agent_type > 0 ? 1 : 4
-                /* +h000C */ uint32_t unk3; // byte
+                /* +h000C */ uint32_t flags; // byte
                 /* +h0010 */ Vec2f position;
                 /* +h0018 */ uint32_t unk4; // word
                 /* +h001C */ Vec2f unk5;
@@ -766,13 +770,7 @@ namespace GW {
                 uint32_t district;
                 uint32_t language;
                 uint32_t is_observer;
-#ifdef GWCA_NATIVE
-                uint32_t h001c; // A nonzero value sets CharContext::player_flags bit 0x20.
-#endif
             };
-#ifdef GWCA_NATIVE
-            static_assert(sizeof(InstanceLoadInfo) == 0x20);
-#endif
             template<> constexpr uint32_t Packet<InstanceLoadInfo>::STATIC_HEADER = GAME_SMSG_INSTANCE_LOAD_INFO;
 
             struct CreateMissionProgress : Packet<CreateMissionProgress> {
@@ -1070,3 +1068,4 @@ namespace GW {
         }
     }
 }
+#endif

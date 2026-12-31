@@ -80,6 +80,8 @@ namespace GW {
         }
 
         static const wchar_t* LockedChest = L"\x8101\x6303\xf5ca\x9a4c\x71ff";
+        constexpr auto UseChestKey = L"\x8101\x7F88\x10A\x8101\x13BE\x1";
+        constexpr auto UseChestLockpick = L"\x8101\x7F88\x10A\x8101\x730E\x1";
 
         static const wchar_t* Bone = L"\x22D0\xBEB5\xC462\x64B5";
         static const wchar_t* IronIngot = L"\x22EB\xC6B0\xBD46\x2DAD";

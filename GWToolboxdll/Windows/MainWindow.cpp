@@ -6,6 +6,7 @@
 
 #include <Windows/MainWindow.h>
 #include <Modules/PluginModule.h>
+#include <Modules/SCTools.h>
 
 
 namespace {
@@ -91,6 +92,11 @@ void MainWindow::Draw(IDirect3DDevice9*)
     if (ImGui::Begin(Name(), show_closebutton ? &open : nullptr, GetWinFlags())) {
         ImGui::PushFont(FontLoader::GetFont(), static_cast<float>(FontLoader::FontSize::header2));
         bool drawn = false;
+        auto menu_plugins = PluginModule::GetPlugins();
+        SCTools::Instance().AppendMenuFeatures(menu_plugins);
+        std::erase_if(menu_plugins, [](ToolboxPlugin* p) {
+            return !p || !p->GetVisiblePtr() || !p->ShowInMainMenu();
+        });
         const size_t msize = modules_to_draw.size();
         for (size_t i = 0; i < msize; i++) {
             ImGui::PushID(static_cast<int>(i));
@@ -110,9 +116,7 @@ void MainWindow::Draw(IDirect3DDevice9*)
                         }
                         module->visible = false;
                     }
-                    for (const auto plugin : PluginModule::GetPlugins() | std::views::filter([](ToolboxPlugin* p) {
-                        return p && p->GetVisiblePtr() && p->ShowInMainMenu();
-                    })) {
+                    for (const auto plugin : menu_plugins) {
                         *plugin->GetVisiblePtr() = false;
                     }
                 }
@@ -120,9 +124,7 @@ void MainWindow::Draw(IDirect3DDevice9*)
             ImGui::PopID();
         }
         ImGui::PushID("plugins");
-        for (const auto plugin : PluginModule::GetPlugins() | std::views::filter([](ToolboxPlugin* p) {
-            return p && p->GetVisiblePtr() && p->ShowInMainMenu();
-        })) {
+        for (const auto plugin : menu_plugins) {
             ImGui::PushID(plugin);
             if (drawn) {
                 ImGui::Separator();
@@ -136,9 +138,7 @@ void MainWindow::Draw(IDirect3DDevice9*)
                         }
                         module->visible = false;
                     }
-                    for (const auto plug : PluginModule::GetPlugins() | std::views::filter([](ToolboxPlugin* p) {
-                        return p && p->GetVisiblePtr() && p->ShowInMainMenu();
-                    })) {
+                    for (const auto plug : menu_plugins) {
                         if (plugin == plug) {
                             continue;
                         }

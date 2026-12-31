@@ -6,6 +6,9 @@
 
 #include <Timer.h>
 
+#include <atomic>
+#include <set>
+
 namespace GW {
     struct AgentLiving;
 }
@@ -87,6 +90,8 @@ public:
     // Pass true to start refill, or false to stop.
     void Refill(bool do_refill = true);
     void SetEnabled(bool enabled);
+    void ToggleInBuild(std::set<std::string>& selected) const;
+    void ResolveBundleSettings();
     const bool IsEnabled() const { return IsVisible() && *enabled; }
     [[nodiscard]] virtual bool IsVisible() const;
     void AfterUsed(bool used, int qty);
@@ -116,6 +121,7 @@ public:
 
 protected:
     std::string desc;
+    std::vector<Pcon*> conflicts;
     // Cycles through character's inventory to find a matching (incomplete) stack, or an empty pane.
     static bool FindVacantStackOrSlotInInventory(const GW::Item* likeItem, GW::Item* result);
     GW::AgentLiving* player = nullptr;
@@ -128,7 +134,7 @@ protected:
     int CheckInventory(
         bool* used = nullptr, size_t* used_qty = nullptr,
         size_t from_bag = static_cast<size_t>(GW::Constants::Bag::Backpack),
-        size_t to_bag = static_cast<size_t>(GW::Constants::Bag::Bag_2)) const;
+        size_t to_bag = static_cast<size_t>(GW::Constants::Bag::Bag_2));
 
     [[nodiscard]] virtual bool CanUseByInstanceType() const;
     [[nodiscard]] virtual bool CanUseByEffect() const = 0;
@@ -136,17 +142,21 @@ protected:
     virtual size_t PointsPerUse(const GW::Item* item) const = 0;
 
 private:
+    [[nodiscard]] bool IsBundle() const { return conflicts.size() > 1; }
+    const int default_threshold;
     IDirect3DTexture9** texture = nullptr;
+    std::atomic<uint32_t> icon_model_file{0};
+    uint32_t icon_interaction = 0;
     const ImVec2 uv0 = {0, 0};
     const ImVec2 uv1 = {1, 1};
 };
 
-// A generic Pcon has an item_id and effect_id
+// A generic Pcon has an item_id and one or more effect IDs
 class PconGeneric : public Pcon {
 public:
     PconGeneric(const wchar_t* file, const DWORD item, const GW::Constants::SkillID effect, const int threshold = 20)
         : Pcon(file, threshold),
-          itemID(item), effectID(effect) { }
+          itemID(item), effectIDs{effect} { }
 
     PconGeneric(const char* chat,
                 const char* abbrev,
@@ -157,7 +167,10 @@ public:
                 const int threshold,
                 const char* desc = nullptr)
         : Pcon(chat, abbrev, ini, file, uv0, uv1, threshold, desc),
-          itemID(item), effectID(effect) { }
+          itemID(item), effectIDs{effect} { }
+
+    PconGeneric(const char* chat, const char* abbrev, const char* ini, const wchar_t* file,
+                DWORD item, int threshold, std::initializer_list<PconGeneric*> components);
 
     PconGeneric(const PconGeneric&) = delete;
 
@@ -168,21 +181,13 @@ protected:
 
 private:
     const DWORD itemID;
-    const GW::Constants::SkillID effectID;
+    std::vector<GW::Constants::SkillID> effectIDs;
 };
 
 // Same as generic pcon, but with more restrictions on usage
 class PconCons : public PconGeneric {
 public:
-    PconCons(const char* chat,
-             const char* abbrev,
-             const char* ini,
-             const wchar_t* file,
-             const ImVec2 uv0, const ImVec2 uv1,
-             const DWORD item, const GW::Constants::SkillID effect,
-             const int threshold,
-             const char* desc = nullptr)
-        : PconGeneric(chat, abbrev, ini, file, uv0, uv1, item, effect, threshold, desc) { }
+    using PconGeneric::PconGeneric;
 
     PconCons(const PconCons&) = delete;
 

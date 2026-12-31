@@ -282,18 +282,22 @@ namespace {
 PconsWindow::PconsWindow()
 {
     constexpr float s = 64.0f; // all icons are 64x64
+    const auto add_component = [this](auto* pcon) {
+        pcons.push_back(pcon);
+        return pcon;
+    };
 
-    pcons.push_back(new PconCons("Essence of Celerity", "Essence", "essence", L"Essence of Celerity",
-                                 ImVec2(5 / s, 10 / s), ImVec2(46 / s, 51 / s),
-                                 ItemID::ConsEssence, SkillID::Essence_of_Celerity_item_effect, 5));
+    auto* essence = add_component(new PconCons("Essence of Celerity", "Essence", "essence", L"Essence of Celerity",
+                                               ImVec2(5 / s, 10 / s), ImVec2(46 / s, 51 / s),
+                                               ItemID::ConsEssence, SkillID::Essence_of_Celerity_item_effect, 5));
 
-    pcons.push_back(new PconCons("Grail of Might", "Grail", "grail", L"Grail of Might",
-                                 ImVec2(5 / s, 12 / s), ImVec2(49 / s, 56 / s),
-                                 ItemID::ConsGrail, SkillID::Grail_of_Might_item_effect, 5));
+    auto* grail = add_component(new PconCons("Grail of Might", "Grail", "grail", L"Grail of Might",
+                                             ImVec2(5 / s, 12 / s), ImVec2(49 / s, 56 / s),
+                                             ItemID::ConsGrail, SkillID::Grail_of_Might_item_effect, 5));
 
-    pcons.push_back(new PconCons("Armor of Salvation", "Armor", "armor", L"Armor of Salvation",
-                                 ImVec2(0 / s, 2 / s), ImVec2(56 / s, 58 / s),
-                                 ItemID::ConsArmor, SkillID::Armor_of_Salvation_item_effect, 5));
+    auto* armor = add_component(new PconCons("Armor of Salvation", "Armor", "armor", L"Armor of Salvation",
+                                             ImVec2(0 / s, 2 / s), ImVec2(56 / s, 58 / s),
+                                             ItemID::ConsArmor, SkillID::Armor_of_Salvation_item_effect, 5));
 
     pcons.push_back(new PconGeneric("Red Rock Candy", "Red Rock", "redrock", L"Red Rock Candy",
                                     ImVec2(0 / s, 4 / s), ImVec2(52 / s, 56 / s),
@@ -307,29 +311,36 @@ PconsWindow::PconsWindow()
                                     ImVec2(0 / s, 4 / s), ImVec2(52 / s, 56 / s),
                                     ItemID::GRC, SkillID::Green_Rock_Candy_Rush, 15));
 
-    pcons.push_back(new PconGeneric("Golden Egg", "Egg", "egg", L"Golden Egg",
-                                    ImVec2(1 / s, 8 / s), ImVec2(48 / s, 55 / s),
-                                    ItemID::Eggs, SkillID::Golden_Egg_skill, 20));
+    auto* egg = add_component(new PconGeneric("Golden Egg", "Egg", "egg", L"Golden Egg",
+                                              ImVec2(1 / s, 8 / s), ImVec2(48 / s, 55 / s),
+                                              ItemID::Eggs, SkillID::Golden_Egg_skill, 20));
 
-    pcons.push_back(new PconGeneric("Candy Apple", "Apple", "apple", L"Candy Apple",
-                                    ImVec2(0 / s, 7 / s), ImVec2(50 / s, 57 / s),
-                                    ItemID::Apples, SkillID::Candy_Apple_skill, 10));
+    auto* apple = add_component(new PconGeneric("Candy Apple", "Apple", "apple", L"Candy Apple",
+                                                ImVec2(0 / s, 7 / s), ImVec2(50 / s, 57 / s),
+                                                ItemID::Apples, SkillID::Candy_Apple_skill, 10));
 
-    pcons.push_back(new PconGeneric("Candy Corn", "Corn", "corn", L"Candy Corn",
-                                    ImVec2(5 / s, 10 / s), ImVec2(48 / s, 53 / s),
-                                    ItemID::Corns, SkillID::Candy_Corn_skill, 10));
+    auto* corn = add_component(new PconGeneric("Candy Corn", "Corn", "corn", L"Candy Corn",
+                                               ImVec2(5 / s, 10 / s), ImVec2(48 / s, 53 / s),
+                                               ItemID::Corns, SkillID::Candy_Corn_skill, 10));
 
-    pcons.push_back(new PconGeneric("Birthday Cupcake", "Cupcake", "cupcake", L"Birthday Cupcake",
-                                    ImVec2(1 / s, 5 / s), ImVec2(51 / s, 55 / s),
-                                    ItemID::Cupcakes, SkillID::Birthday_Cupcake_skill, 10));
+    auto* cupcake = add_component(new PconGeneric("Birthday Cupcake", "Cupcake", "cupcake", L"Birthday Cupcake",
+                                                  ImVec2(1 / s, 5 / s), ImVec2(51 / s, 55 / s),
+                                                  ItemID::Cupcakes, SkillID::Birthday_Cupcake_skill, 10));
 
-    pcons.push_back(new PconGeneric("Slice of Pumpkin Pie", "Pie", "pie", L"Slice of Pumpkin Pie",
-                                    ImVec2(0 / s, 7 / s), ImVec2(52 / s, 59 / s),
-                                    ItemID::Pies, SkillID::Pie_Induced_Ecstasy, 10));
+    auto* pie = add_component(new PconGeneric("Slice of Pumpkin Pie", "Pie", "pie", L"Slice of Pumpkin Pie",
+                                              ImVec2(0 / s, 7 / s), ImVec2(52 / s, 59 / s),
+                                              ItemID::Pies, SkillID::Pie_Induced_Ecstasy, 10));
 
-    pcons.push_back(new PconGeneric("War Supplies", "War Supply", "warsupply", L"War Supplies",
-                                    ImVec2(0 / s, 0 / s), ImVec2(63 / s, 63 / s),
-                                    ItemID::Warsupplies, SkillID::Well_Supplied, 20));
+    auto* warsupply = add_component(new PconGeneric("War Supplies", "War Supply", "warsupply", L"War Supplies",
+                                                    ImVec2(0 / s, 0 / s), ImVec2(63 / s, 63 / s),
+                                                    ItemID::Warsupplies, SkillID::Well_Supplied, 20));
+
+    pcons.insert(pcons.begin(), {
+        new PconCons("Heroes' Trifecta", "Trifecta", "trifecta", L"Heroes' Trifecta", ItemID::ConsTrifecta, 5,
+                     {essence, grail, armor}),
+        new PconGeneric("Empowering Feast", "Feast", "feast", L"Empowering Feast", ItemID::ConsEmpoweringFeast, 10,
+                        {cupcake, apple, corn, pie, egg, warsupply})
+    });
 
     pcons.push_back(pcon_alcohol = new PconAlcohol("Alcohol", "Alcohol", "alcohol", L"Dwarven Ale",
                                                    ImVec2(-5 / s, 1 / s), ImVec2(57 / s, 63 / s),
@@ -793,12 +804,15 @@ void PconsWindow::CheckBossRangeAutoDisable()
 
 void PconsWindow::LoadSettings(SettingsDoc& doc, ToolboxIni* legacy)
 {
+    settings.order.clear();
     ToolboxWindow::LoadSettings(doc, legacy);
     doc.GetStruct(Name(), settings);
 
     for (Pcon* pcon : pcons) {
         pcon->LoadSettings(doc, Name(), legacy);
     }
+
+    for (auto* pcon : pcons) pcon->ResolveBundleSettings();
 
     const std::string& order = settings.order;
     std::vector<std::string_view> order_vec;
@@ -813,7 +827,10 @@ void PconsWindow::LoadSettings(SettingsDoc& doc, ToolboxIni* legacy)
         }
         order_vec.push_back(str);
     }
-    std::ranges::sort(pcons, [&order_vec](const Pcon* a, const Pcon* b) {
+    for (const auto name : {"feast", "trifecta"}) {
+        if (!std::ranges::contains(order_vec, name)) order_vec.insert(order_vec.begin(), name);
+    }
+    std::ranges::stable_sort(pcons, [&order_vec](const Pcon* a, const Pcon* b) {
         const auto a_it = std::ranges::find(order_vec, a->ini);
         const auto b_it = std::ranges::find(order_vec, b->ini);
         return a_it != order_vec.end() && (b_it == order_vec.end() || a_it < b_it);

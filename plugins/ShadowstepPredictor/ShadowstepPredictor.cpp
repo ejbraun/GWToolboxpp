@@ -20,14 +20,6 @@ namespace
     const GW::PathingMapArray* path_map = nullptr;
 } // namespace
 
-#ifndef DBBOX_BUILD
-DLLAPI ToolboxPlugin* ToolboxPluginInstance()
-{
-    static ShadowstepPredictor instance;
-    return &instance;
-}
-#endif
-
 void ShadowstepPredictor::Update(float delta)
 {
     ToolboxUIPlugin::Update(delta);
@@ -239,9 +231,6 @@ void ShadowstepPredictor::SaveSettings(const wchar_t* folder)
 
 void ShadowstepPredictor::DrawSettings()
 {
-    if (!toolbox_handle) {
-        return;
-    }
     ToolboxUIPlugin::DrawSettings();
 
     bool changed = false;

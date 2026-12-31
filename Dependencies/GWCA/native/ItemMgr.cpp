@@ -1036,14 +1036,24 @@ namespace GW::Items {
         return UI::GetFrameByLabel(L"InvAccount") != nullptr;
     }
 
+    bool TryRegisterItemClickCallback(HookEntry* entry, const ItemClickCallback& callback)
+    {
+        return entry && callback && g_item_click_callbacks.emplace(entry, callback).second;
+    }
+
+    bool TryRemoveItemClickCallback(HookEntry* entry)
+    {
+        return g_item_click_callbacks.erase(entry) != 0;
+    }
+
     void RegisterItemClickCallback(HookEntry* entry, const ItemClickCallback& callback)
     {
-        g_item_click_callbacks.insert({entry, callback});
+        TryRegisterItemClickCallback(entry, callback);
     }
 
     void RemoveItemClickCallback(HookEntry* entry)
     {
-        g_item_click_callbacks.erase(entry);
+        TryRemoveItemClickCallback(entry);
     }
 
     Constants::MaterialSlot GetMaterialSlot(const Item* item)

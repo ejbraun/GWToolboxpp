@@ -51,6 +51,7 @@
 #include <Modules/HallOfMonumentsModule.h>
 #include <Modules/InventoryManager.h>
 #include <Modules/Resources.h>
+#include <Modules/ToSSettings.h>
 #include <Utils/TextUtils.h>
 #include <Widgets/PartyDamage.h>
 #include <Widgets/TimerWidget.h>
@@ -342,9 +343,9 @@ namespace {
     constexpr auto button_syntax = "'/button [button_label] [button_label...]' e.g. /button \"BtnBuy\" \"BtnAccept\" \"BtnOk\"\n"
                                    "Allows you to interact with UI buttons on-screen if you know the labels";
 
-    constexpr auto useskill_syntax = "'/useskill [slot]' starts using the skill on recharge.\n"
-                                     "Use the skill number instead of [slot] (e.g. '/useskill 5').\n"
-                                     "Use '/useskill [stop|off|slot|0]' to stop the skill.";
+    constexpr auto useskill_syntax = "'/useskill 5' uses skill slot 5 on recharge. Each command replaces the current queue.\n"
+                                     "Enable the setting in ToS in order to queue multiple skills at the same time\n"
+                                     "Use '/useskill', '/useskill stop', '/useskill off' or '/useskill 0' to stop all skills.";
 
     constexpr auto custommarker_syntax = "'/custommarker <x> <y>' to place a custom marker at world map coordinates (x, y).\n"
                                          "'/custommarker clear' to remove the custom marker.";
@@ -1487,34 +1488,47 @@ namespace {
             GW::GameThread::Enqueue(GW::PartyMgr::LeaveParty);
         }
     }
-    struct SkillToUse {
-        uint32_t slot = 0; // 1-8 range
+    struct SkillQueue {
+        std::vector<uint32_t> slots; // 1-8 range
+        size_t next = 0;
         float skill_usage_delay = 0.f;
         clock_t skill_timer = clock();
+        void CheckSettings()
+        {
+            if (!ToSSettings::Instance().ConsumeSkillQueueReset() || slots.empty()) return;
+            *this = {};
+            Log::Info("ToS setting for useskill was disabled, turning off useskill");
+        }
+
         void Update();
-    } skill_to_use;
+    } skill_queue;
 
     void CHAT_CMD_FUNC(CmdUseSkill)
     {
-        if (!IsMapReady()) {
+        skill_queue.CheckSettings();
+        const auto arg = argc < 2 ? std::wstring{} : TextUtils::ToLower(argv[1]);
+        if (arg.find_first_not_of(L" \t") == std::wstring::npos || arg == L"stop" || arg == L"off" || arg == L"0") {
+            skill_queue = {};
             return;
         }
-        if (argc < 2) {
+        if (!IsMapReady()) return;
+        const auto multiple = ToSSettings::Instance().AllowsMultipleSkills();
+        if ((!multiple && argc > 2) || argc > 9) {
             Log::Warning(useskill_syntax);
             return;
         }
-        const std::wstring arg1 = TextUtils::ToLower(argv[1]);
-        if (arg1 == L"stop" || arg1 == L"off") {
-            skill_to_use.slot = 0;
-            return;
+
+        std::vector<uint32_t> requested;
+        for (auto i = 1; i < argc; ++i) {
+            const auto slot = static_cast<uint32_t>(argv[i][0] - L'0');
+            if (slot < 1 || slot > 8 || argv[i][1] || std::ranges::contains(requested, slot)) {
+                Log::Warning(useskill_syntax);
+                return;
+            }
+            requested.push_back(slot);
         }
-        uint32_t num = 0;
-        if (!TextUtils::ParseUInt(argv[1], &num) || num > 8) {
-            Log::Warning(useskill_syntax);
-            return;
-        }
-        skill_to_use.slot = (skill_to_use.slot == num) ? 0 : num;
-        skill_to_use.skill_usage_delay = .0f;
+
+        skill_queue = {.slots = std::move(requested)};
     }
 
     void HookOnChatInteraction()
@@ -1640,6 +1654,8 @@ namespace {
         );
         ImGui::Bullet();
         ImGui::TextUnformatted("'/observer:reset' resets observer mode data.");
+        ImGui::Bullet();
+        ImGui::TextUnformatted("'/openchest' opens the targeted locked or keyed chest. Remote opening requires permission in ToS.");
         ImGui::Bullet();
         ImGui::TextUnformatted(
             "'/pingitem <equipped_item>' to ping your equipment in chat.\n"
@@ -1997,10 +2013,22 @@ void ChatCommands::Initialize()
         {L"enter", CmdEnterMission},
         {L"age2", CmdAge2},
         {L"dialog", CmdDialog},
+        {L"rawdialog", [](GW::HookStatus*, const wchar_t*, int argc, const LPWSTR* argv) {
+            wchar_t* end = nullptr;
+            const auto id = argc == 2 ? std::wcstoul(argv[1], &end, 0) : 0;
+            if (!end || end == argv[1] || *end || id > INT32_MAX) {
+                return Log::Warning("Use /rawdialog <decimal or hex ID>");
+            }
+            DialogModule::SendRawDialog(id);
+        }},
         {L"show", CmdShow},
         {L"hide", CmdHide},
         {L"toggle", CmdToggle},
         {L"tb", CmdTB},
+        {L"openchest", [](GW::HookStatus*, const wchar_t*, int argc, const LPWSTR*) {
+            if (argc != 1) return Log::Warning("Use /openchest with a chest targeted.");
+            DialogModule::OpenChest();
+        }},
         {L"chest", CmdChest},
         {L"duncan", CmdDuncan},
         {L"xunlai", CmdChest},
@@ -2055,6 +2083,7 @@ void ChatCommands::Initialize()
 
 void ChatCommands::Terminate()
 {
+    skill_queue = {};
     ToolboxModule::Terminate();
     GW::Chat::DeleteCommand(&ChatCmd_HookEntry);
     chat_commands.clear();
@@ -2107,7 +2136,7 @@ void ChatCommands::Update(const float delta)
     if (delta == 0.f) {
         return;
     }
-    skill_to_use.Update();
+    skill_queue.Update();
     npc_to_find.Update();
     quest_ping.Update();
 }
@@ -2224,41 +2253,40 @@ void SearchAgent::Update()
     Reset();
 }
 
-void SkillToUse::Update()
+void SkillQueue::Update()
 {
-    if (!slot) {
-        return;
-    }
+    CheckSettings();
+    if (slots.empty()) return;
     if (GW::Map::GetInstanceType() != GW::Constants::InstanceType::Explorable || GW::Map::GetIsObserving()) {
-        slot = 0;
+        slots.clear();
         return;
     }
-    if ((clock() - skill_timer) / 1000.0f < skill_usage_delay) {
-        return;
-    }
+    if ((clock() - skill_timer) / 1000.0f < skill_usage_delay) return;
+
     const auto skillbar = GW::SkillbarMgr::GetPlayerSkillbar();
     if (!skillbar || !skillbar->IsValid()) {
-        slot = 0;
+        slots.clear();
         return;
     }
-    const auto lslot = slot - 1;
-    const GW::SkillbarSkill& skill = skillbar->skills[lslot];
-    if (skill.skill_id == GW::Constants::SkillID::No_Skill || skill.skill_id == GW::Constants::SkillID::Mystic_Healing || skill.skill_id == GW::Constants::SkillID::Cautery_Signet) {
-        slot = 0;
-        return;
-    }
-    const auto skilldata_ptr = GW::SkillbarMgr::GetSkillConstantData(skill.skill_id);
-    if (!skilldata_ptr) {
-        slot = 0;
-        return;
-    }
-    const GW::Skill& skilldata = *skilldata_ptr;
-    if ((skilldata.adrenaline == 0 && skill.GetRecharge() == 0) || (skilldata.adrenaline > 0 && skill.adrenaline_a == skilldata.adrenaline)) {
-        const auto wait_for_queue = !(skilldata.type == GW::Constants::SkillType::Shout || skilldata.type == GW::Constants::SkillType::Stance || skilldata.type == GW::Constants::SkillType::PetAttack);
-        if (wait_for_queue && skillbar->cast_array.size()) return; // Don't use skill if we've got something queued
-        GW::SkillbarMgr::UseSkill(lslot, GW::Agents::GetTargetId());
-        skill_usage_delay = std::max(skilldata.activation + skilldata.aftercast, 0.25f); // a small flat delay of .3s for ping and to avoid spamming in case of bad target
+    for (auto remaining = slots.size(); remaining; --remaining) {
+        next %= slots.size();
+        const auto index = slots[next] - 1;
+        const auto& skill = skillbar->skills[index];
+        const auto id = skill.skill_id;
+        const auto excluded = id == GW::Constants::SkillID::No_Skill || id == GW::Constants::SkillID::Mystic_Healing || id == GW::Constants::SkillID::Cautery_Signet;
+        const auto* data = excluded ? nullptr : GW::SkillbarMgr::GetSkillConstantData(id);
+        if (!data) {
+            slots.erase(slots.begin() + next);
+            continue;
+        }
+        ++next;
+        if (data->adrenaline ? skill.adrenaline_a != data->adrenaline : skill.GetRecharge() != 0) continue;
+        const auto wait_for_queue = !(data->type == GW::Constants::SkillType::Shout || data->type == GW::Constants::SkillType::Stance || data->type == GW::Constants::SkillType::PetAttack);
+        if (wait_for_queue && skillbar->cast_array.size()) continue; // Don't use skill if we've got something queued
+        GW::SkillbarMgr::UseSkill(index, GW::Agents::GetTargetId());
+        skill_usage_delay = std::max(data->activation + data->aftercast, 0.25f); // A small delay for ping and to avoid spamming in case of bad target
         skill_timer = clock();
+        return;
     }
 }
 

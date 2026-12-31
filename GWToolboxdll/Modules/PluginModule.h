@@ -3,6 +3,7 @@
 #include <ToolboxUIElement.h>
 #include <Utils/GwrlProtocol.h>
 #include <atomic>
+#include <memory>
 #include <mutex>
 #include <../plugins/Base/ToolboxPlugin.h>
 
@@ -18,6 +19,7 @@ public:
         std::filesystem::path path;
         HMODULE dll = nullptr;
         ToolboxPlugin* instance = nullptr;
+        std::unique_ptr<ToolboxPlugin> api_adapter;
         bool initialized = false;
         bool terminating = false;
         bool termination_signalled = false;

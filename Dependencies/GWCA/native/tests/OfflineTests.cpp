@@ -18,6 +18,9 @@
 #include <GWCA/GameEntities/Agent.h>
 #include <GWCA/Managers/AgentMgr.h>
 #include <GWCA/Context/CharContext.h>
+#include <GWCA/Context/WorldContext.h>
+#include <GWCA/Context/MapContext.h>
+#include <GWCA/GameEntities/Item.h>
 #include <GWCA/Utilities/FileScanner.h>
 #include <GWCA/Utilities/Hooker.h>
 #include <GWCA/Utilities/MemoryPatcher.h>
@@ -82,9 +85,19 @@ namespace {
         static_assert(offsetof(GW::CharContext, observe_map_id) == 0x234);
         static_assert(offsetof(GW::CharContext, current_map_id) == 0x238);
         static_assert(sizeof(GW::ItemFormula) == 24);
+        static_assert(sizeof(GW::Inventory) == 0xac);
+        static_assert(sizeof(GW::PropsContext) == 0x228);
+        static_assert(sizeof(GW::PlayerControlledCharacter) == 0x130);
+        static_assert(offsetof(GW::PlayerControlledCharacter, flags) == 0x10c);
         static_assert(GAME_SMSG_JUMBO_MESSAGE == 0x190);
         static_assert(GAME_SMSG_INSTANCE_LOAD_SPAWN_POINT == 0x196);
         static_assert(GAME_SMSG_INSTANCE_LOAD_INFO == 0x19a);
+        static_assert(sizeof(GW::Packet::StoC::InstanceLoadFile) == 36);
+        static_assert(offsetof(GW::Packet::StoC::InstanceLoadFile, server_time) == 28);
+        static_assert(sizeof(GW::Packet::StoC::InstanceLoadInfo) == 32);
+        static_assert(offsetof(GW::Packet::StoC::InstanceLoadInfo, h001c) == 28);
+        static_assert(static_cast<uint32_t>(GW::UI::UIMessage::kAgentSkillCancelled) == 0x10000023);
+        static_assert(static_cast<uint32_t>(GW::UI::UIMessage::kAgentSkillInterrupted) == 0x10000026);
         static_assert(GAME_SMSG_PARTY_SEARCH_TYPE == 0x1e2);
         static_assert(static_cast<uint32_t>(GW::UI::UIMessage::kEquipItem) == 0x100001b1);
         static_assert(static_cast<uint32_t>(GW::UI::UIMessage::kSendChangeTarget) >= 0x30000000);
@@ -278,18 +291,36 @@ namespace {
 
     void TestTargetsAndEquipment()
     {
-        GW::Agent first{}, second{};
+        GW::AgentLiving first{}, second{};
+        uint32_t vtable[8]{};
+        using MatchesFlags = bool (__fastcall*)(const GW::Agent*, uint32_t, GW::AgentTargetFlags, const GW::Agent**);
+        const MatchesFlags matches = [](const GW::Agent* agent, uint32_t, GW::AgentTargetFlags flags, const GW::Agent**) {
+            return agent->agent_id == 1 && flags == GW::TargetFilter::Any;
+        };
+        vtable[7] = reinterpret_cast<uint32_t>(matches);
+        first.vtable = second.vtable = vtable;
+        first.agent_id = 1;
+        second.agent_id = 3;
+        first.type = second.type = 1;
         GW::Agent* agents[] = {nullptr, &first, nullptr, &second};
         GW::HookStatus status{};
         static std::vector<std::pair<uint32_t, uint32_t>> selected;
         const auto select = [](uint32_t manual, uint32_t automatic) { selected.emplace_back(manual, automatic); };
         GW::Internal::Test::DispatchTarget(agents, 4, &status, 1, 3, select);
+        GW::Internal::Test::DispatchTarget(agents, 4, &status, 3, 1, select);
+        GW::Agents::SetAllowHiddenNpcTargeting(true);
+        GW::Internal::Test::DispatchTarget(agents, 4, &status, 3, 1, select);
         GW::Internal::Test::DispatchTarget(agents, 4, &status, 2, 3, select);
         GW::Internal::Test::DispatchTarget(agents, 4, &status, 1, 4, select);
         GW::Internal::Test::DispatchTarget(agents, 4, &status, 0, 0, select);
+        second.login_number = 1;
+        GW::Internal::Test::DispatchTarget(agents, 4, &status, 3, 3, select);
+        second.login_number = 0;
+        GW::Agents::SetAllowHiddenNpcTargeting(false);
+        GW::Internal::Test::DispatchTarget(agents, 4, &status, 1, 3, select);
         status.blocked = true;
         GW::Internal::Test::DispatchTarget(agents, 4, &status, 3, 1, select);
-        CHECK((selected == decltype(selected){{1, 3}, {0, 3}, {1, 0}, {0, 0}}));
+        CHECK((selected == decltype(selected){{1, 0}, {0, 1}, {3, 1}, {0, 3}, {1, 0}, {0, 0}, {0, 0}, {1, 0}}));
 
         GW::EquipmentVTable methods{};
         methods.GetType = [](GW::NPCEquipment*) -> uint32_t { return 42; };

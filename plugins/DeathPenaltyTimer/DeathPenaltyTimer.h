@@ -1,24 +1,26 @@
 #pragma once
 
-#include <ToolboxUIPlugin.h>
+#include <Modules/PluginSettingsModule.h>
 
 #include <IconsFontAwesome5.h>
 
-class DeathPenaltyTimer : public ToolboxUIPlugin {
+class DeathPenaltyTimer : public PluginTimerWindow<DeathPenaltyTimer> {
 public:
+    using Parent = PluginTimerWindow<DeathPenaltyTimer>;
+    static constexpr auto id = "DeathPenaltyTimer";
     DeathPenaltyTimer();
     ~DeathPenaltyTimer() override = default;
 
     const char* Name() const override { return "DeathPenaltyTimer"; }
     const char* Icon() const override { return ICON_FA_CIRCLE; }
 
-    void LoadSettings(const wchar_t*) override;
-    void SaveSettings(const wchar_t*) override;
-    void DrawSettings() override;
+    void LoadSettings(SettingsDoc& doc, ToolboxIni* legacy) override;
+    void SaveSettings(SettingsDoc& doc) override;
+    void DrawSettingsInternal() override;
     void Draw(IDirect3DDevice9* pDevice) override;
     void Update(float) override;
 
-    void Initialize(ImGuiContext* ctx, ImGuiAllocFns allocator_fns, HMODULE toolbox_dll) override;
+    void Initialize() override;
     void SignalTerminate() override;
     void Terminate() override;
 

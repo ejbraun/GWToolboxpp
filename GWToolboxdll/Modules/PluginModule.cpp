@@ -6,6 +6,10 @@
 #include <../plugins/Base/ArtifactMetadata.h>
 
 #include "PluginModule.h"
+#include <MinimapPlugin.h>
+#include <PluginApi.h>
+#include <Utils/FontLoader.h>
+#include <Utils/GWCAForwarder.h>
 #include "../plugins/Base/ToolboxPlugin.h"
 
 #include <GWToolbox.h>
@@ -39,6 +43,132 @@ namespace {
     bool plugin_settings_dirty = false;
     ULONGLONG plugin_settings_last_edit = 0;
 
+    class PluginMinimapRenderer final : public MinimapRenderer {
+    public:
+        PluginMinimapRenderer(void* _context, const GWToolboxMinimapRenderFn _render)
+            : context(_context), render(_render) {}
+
+        void RenderMinimap(IDirect3DDevice9* device, const MinimapRenderContext& render_context) override
+        {
+            render(context, device, &render_context);
+        }
+
+        void* const context;
+        const GWToolboxMinimapRenderFn render;
+    };
+    std::vector<std::unique_ptr<PluginMinimapRenderer>> plugin_minimap_renderers;
+
+    // A plugin that forgets to unregister would leave the minimap calling into its unloaded dll.
+    void RemoveMinimapRenderersFrom(const HMODULE dll)
+    {
+        std::erase_if(plugin_minimap_renderers, [dll](const auto& renderer) {
+            HMODULE owner = nullptr;
+            GetModuleHandleExW(GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS | GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT, reinterpret_cast<LPCWSTR>(renderer->render), &owner);
+            if (owner != dll) return false;
+            MinimapRenderer::UnregisterRenderer(renderer.get());
+            return true;
+        });
+    }
+
+    void __cdecl HostLog(const GWToolboxLogLevel level, const char* message)
+    {
+        switch (level) {
+            case GWToolboxLog_Info:
+                Log::Info("%s", message);
+                break;
+            case GWToolboxLog_Flash:
+                Log::Flash("%s", message);
+                break;
+            case GWToolboxLog_Warning:
+                Log::Warning("%s", message);
+                break;
+            case GWToolboxLog_Error:
+                Log::Error("%s", message);
+                break;
+            default:
+                Log::Log("%s", message);
+                break;
+        }
+    }
+
+    void __cdecl HostLogW(const GWToolboxLogLevel level, const wchar_t* message)
+    {
+        switch (level) {
+            case GWToolboxLog_Info:
+                Log::InfoW(L"%ls", message);
+                break;
+            case GWToolboxLog_Flash:
+                Log::FlashW(L"%ls", message);
+                break;
+            case GWToolboxLog_Warning:
+                Log::WarningW(L"%ls", message);
+                break;
+            case GWToolboxLog_Error:
+                Log::ErrorW(L"%ls", message);
+                break;
+            default:
+                Log::LogW(L"%ls", message);
+                break;
+        }
+    }
+
+    GWToolboxHostApi host_api = {
+        .abi_version = GWTOOLBOX_PLUGIN_ABI_VERSION,
+        .log = HostLog,
+        .log_w = HostLogW,
+        .flush_log = [] { Log::FlushFile(); },
+        .fatal_assert = [](const char* expr, const char* file, const unsigned line) { Log::FatalAssert(expr, file, line); },
+        .get_font = [] { return FontLoader::GetFont(); },
+        .register_minimap_renderer = [](void* context, const GWToolboxMinimapRenderFn render) {
+            if (!render) return;
+            const auto& renderer = plugin_minimap_renderers.emplace_back(std::make_unique<PluginMinimapRenderer>(context, render));
+            MinimapRenderer::RegisterRenderer(renderer.get());
+        },
+        .unregister_minimap_renderer = [](void* context) {
+            std::erase_if(plugin_minimap_renderers, [context](const auto& renderer) {
+                if (renderer->context != context) return false;
+                MinimapRenderer::UnregisterRenderer(renderer.get());
+                return true;
+            });
+        },
+    };
+
+
+    // Keep the virtual interface inside the host so DBBox children and C plugins share one lifecycle.
+    class ApiPlugin final : public ToolboxPlugin {
+    public:
+        explicit ApiPlugin(const GWToolboxPluginApi& table) : api(table) {}
+
+        const char* Name() const override { return api.name(); }
+        const char* Icon() const override { return api.icon(); }
+        bool HasSettings() const override { return api.has_settings(); }
+        bool* GetVisiblePtr() override { return api.visible_ptr(); }
+        bool ShowInMainMenu() const override { return api.show_in_main_menu(); }
+        bool ShowOnWorldMap() const override { return api.show_on_world_map(); }
+        void Initialize(ImGuiContext* context, ImGuiAllocFns alloc, HMODULE module) override
+        {
+            host_api.toolbox_dll = module;
+            host_api.imgui_context = context;
+            host_api.imgui_alloc = alloc.alloc_func;
+            host_api.imgui_free = alloc.free_func;
+            host_api.imgui_allocator_user_data = alloc.user_data;
+            api.initialize(&host_api);
+        }
+        void SignalTerminate() override { api.signal_terminate(); }
+        bool CanTerminate() override { return api.can_terminate(); }
+        void Terminate() override { api.terminate(); }
+        void Update(float delta_ms) override { api.update(delta_ms); }
+        void Draw(IDirect3DDevice9* device) override { api.draw(device); }
+        bool WndProc(UINT message, WPARAM wparam, LPARAM lparam) override { return api.wnd_proc(message, wparam, lparam); }
+        void LoadSettings(const wchar_t* folder) override { api.load_settings(folder); }
+        void SaveSettings(const wchar_t* folder) override { api.save_settings(folder); }
+        void DrawSettings() override { api.draw_settings(); }
+        bool DrawTabButton(bool icon, bool text, bool center) override { return api.draw_tab_button(icon, text, center); }
+
+    private:
+        const GWToolboxPluginApi& api;
+    };
+
     bool UnloadPlugin(PluginModule::Plugin* plugin_ptr, const bool preserve_enabled = false)
     {
         auto& plugin = *plugin_ptr;
@@ -64,6 +194,10 @@ namespace {
         if (plugin.instance && plugin.initialized) plugin.instance->Terminate();
         plugin.initialized = false;
         plugin.instance = nullptr;
+        if (plugin.api_adapter) {
+            RemoveMinimapRenderersFrom(plugin.dll);
+            plugin.api_adapter.reset();
+        }
         if (plugin.dll) {
             const auto module = plugin.dll;
             if (!FreeLibrary(module)) return false;
@@ -88,6 +222,15 @@ namespace {
         if ((!restoring && (update_reserved || plugin.reserved)) || plugin.terminating) return false;
         if (plugin.instance) return true;
         if (!plugin.dll) {
+#ifdef GWCA_NATIVE
+            if (!GWCAForwarder::Ready()) {
+                std::string error;
+                if (!GWCAForwarder::Load(GWToolbox::GetDLLModule(), Resources::GetPath(L"compatibility", L"gwca.dll"), error)) {
+                    Log::Error("Plugin load failed: %s", error.c_str());
+                    return false;
+                }
+            }
+#endif
             plugin.dll = LoadLibraryW(plugin.path.wstring().c_str());
         }
         if (!plugin.dll) {
@@ -102,18 +245,30 @@ namespace {
                 Log::ErrorW(L"Failed to load plugin %s (LoadLibraryW)", name.c_str());
             return false;
         }
-        using ToolboxPluginInstanceFn = ToolboxPlugin* (*)();
-        const auto instance_fn = reinterpret_cast<ToolboxPluginInstanceFn>(GetProcAddress(plugin.dll, "ToolboxPluginInstance"));
-        if (!instance_fn) {
-            UnloadPlugin(plugin_ptr);
-            Log::Error("Failed to load plugin %s (ToolboxPluginInstance)", TextUtils::PrintFilename(plugin.path.filename().string()).c_str());
-            return false;
+        if (const auto get_api = reinterpret_cast<GWToolboxPluginGetApiFn>(GetProcAddress(plugin.dll, GWTOOLBOX_PLUGIN_GET_API_EXPORT))) {
+            const auto api = get_api(GWTOOLBOX_PLUGIN_ABI_VERSION);
+            if (!api || api->abi_version != GWTOOLBOX_PLUGIN_ABI_VERSION
+                || !api->name || !api->icon || !api->has_settings || !api->visible_ptr
+                || !api->show_in_main_menu || !api->show_on_world_map || !api->initialize
+                || !api->signal_terminate || !api->can_terminate || !api->terminate
+                || !api->update || !api->draw || !api->wnd_proc || !api->load_settings
+                || !api->save_settings || !api->draw_settings || !api->draw_tab_button) {
+                Log::ErrorW(L"Incompatible plugin API in %ls", plugin.path.filename().c_str());
+                UnloadPlugin(plugin_ptr);
+                return false;
+            }
+            plugin.api_adapter = std::make_unique<ApiPlugin>(*api);
+            plugin.instance = plugin.api_adapter.get();
         }
-
-        plugin.instance = instance_fn();
-        if (!plugin.instance) {
-            UnloadPlugin(plugin_ptr);
-            return false;
+        else {
+            using ToolboxPluginInstanceFn = ToolboxPlugin* (__cdecl*)();
+            const auto instance_fn = reinterpret_cast<ToolboxPluginInstanceFn>(GetProcAddress(plugin.dll, "ToolboxPluginInstance"));
+            plugin.instance = instance_fn ? instance_fn() : nullptr;
+            if (!plugin.instance) {
+                Log::ErrorW(L"No supported plugin entry point in %ls", plugin.path.filename().c_str());
+                UnloadPlugin(plugin_ptr);
+                return false;
+            }
         }
         plugin.enabled = true;
         plugin.version = 0;
@@ -319,6 +474,7 @@ std::vector<ToolboxPlugin*> PluginModule::GetPlugins()
             continue;
         }
         plugins.push_back(plugin->instance);
+        if (plugin->api_adapter && plugin->abi != GWTOOLBOX_PLUGIN_ABI) continue;
         using ToolboxPluginChildInstanceFn = ToolboxPlugin* (*)(size_t);
         const auto child_instance_fn = reinterpret_cast<ToolboxPluginChildInstanceFn>(GetProcAddress(plugin->dll, "ToolboxPluginChildInstance"));
         if (!child_instance_fn) {

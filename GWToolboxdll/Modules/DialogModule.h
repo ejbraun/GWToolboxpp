@@ -1,6 +1,7 @@
 #pragma once
 #include <memory>
 
+#include <GWCA/Constants/Constants.h>
 #include <GWCA/Managers/UIMgr.h>
 
 #include <ToolboxModule.h>
@@ -26,7 +27,7 @@ public:
         return instance;
     }
 
-    [[nodiscard]] const char* Name() const override { return "Dialogs"; }
+    [[nodiscard]] const char* Name() const override { return "Dialog Handler"; }
     bool HasSettings() override { return false; }
 
     void Initialize() override;
@@ -34,6 +35,8 @@ public:
     void Update(float) override;
     static const wchar_t* GetDialogBody();
     static void SendDialog(uint32_t dialog_id);
+    static void SendRawDialog(uint32_t dialog_id);
+    static void OpenChest();
     static void SendDialogs(std::initializer_list<uint32_t> dialog_ids);
     static uint32_t GetDialogAgent();
     static const std::vector<GW::UI::DialogButtonInfo*>& GetDialogButtons();

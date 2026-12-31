@@ -1,4 +1,4 @@
-"""Compare recorded 4.8.5.0 and Toolbox scanner results on the same offline image."""
+"""Compare the reference and native results for recorded scanner calls on the same offline image."""
 
 import csv
 from pathlib import Path

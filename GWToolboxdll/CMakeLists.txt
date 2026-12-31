@@ -219,6 +219,8 @@ set_source_files_properties(
 
 if(GWTOOLBOX_NATIVE_GWCA)
     target_link_libraries(GWToolboxdll PRIVATE gwca_native)
+    include("${GWCA_FOLDER}/native/Forwarder.cmake")
+    embed_gwca_forwarder(GWToolboxdll)
 else()
     target_compile_definitions(GWToolboxdll PRIVATE GWCA_IMPORT)
     target_link_options(GWToolboxdll PRIVATE "/DELAYLOAD:gwca.dll")
@@ -288,6 +290,45 @@ target_include_directories(GWToolboxdll PRIVATE
     ) 
 
 include(imgui_fonts)
+
+# These modules still read their original plugin files during the settings transition.
+set(BUILTIN_FEATURES
+    AgentPopTimer
+    ArmorSwap
+    DeathPenaltyTimer
+    Dialogs
+    HeartbeatPlugin
+    LootNotifier
+    ProjectileIndicator
+    ShadowstepPredictor
+    SkinChanger
+    Slowload
+    SpeedrunScriptingTools
+    TargetDetector)
+foreach(feature IN LISTS BUILTIN_FEATURES)
+    target_sources(GWToolboxdll PRIVATE
+        "${PROJECT_SOURCE_DIR}/plugins/${feature}/${feature}.cpp"
+        "${PROJECT_SOURCE_DIR}/plugins/${feature}/${feature}.h")
+endforeach()
+file(GLOB SCRIPTING_SOURCES CONFIGURE_DEPENDS
+    "${PROJECT_SOURCE_DIR}/plugins/Scripting/*.h"
+    "${PROJECT_SOURCE_DIR}/plugins/Scripting/*.cpp")
+# Keep the scripting headers (especially io.h) local to the sources that consume them.
+set_source_files_properties(${SCRIPTING_SOURCES}
+    "Modules/SCTools.cpp"
+    "${PROJECT_SOURCE_DIR}/plugins/ProjectileIndicator/ProjectileIndicator.cpp"
+    "${PROJECT_SOURCE_DIR}/plugins/SpeedrunScriptingTools/SpeedrunScriptingTools.cpp"
+    PROPERTIES INCLUDE_DIRECTORIES "${PROJECT_SOURCE_DIR}/plugins/Scripting")
+target_sources(GWToolboxdll PRIVATE
+    ${SCRIPTING_SOURCES}
+    "${PROJECT_SOURCE_DIR}/plugins/Base/AsyncStringDecoder.cpp"
+    "${PROJECT_SOURCE_DIR}/plugins/Base/BackupManager.cpp"
+    "${PROJECT_SOURCE_DIR}/plugins/Base/Pathing.cpp"
+    "${PROJECT_SOURCE_DIR}/plugins/Base/PluginUtils.cpp"
+    "${PROJECT_SOURCE_DIR}/plugins/Base/Rendering.cpp"
+    "${PROJECT_SOURCE_DIR}/plugins/Base/ToolboxPlugin.cpp"
+    "${PROJECT_SOURCE_DIR}/plugins/Base/ToolboxUIPlugin.cpp")
+target_include_directories(GWToolboxdll PRIVATE "${PROJECT_SOURCE_DIR}/plugins/Base" "${PROJECT_SOURCE_DIR}/plugins")
 
 find_package(minhook CONFIG REQUIRED)
 

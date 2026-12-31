@@ -336,10 +336,10 @@ namespace GW {
         inline bool GetIsBeingObserved()   const { return (type_map & 0x400000) != 0; }
 
         // Modelstates.
-        inline bool GetIsKnockedDown()     const { return model_state == 1104; }
-        inline bool GetIsMoving()          const { return model_state == 12 || model_state == 76 || model_state == 204; }
+        inline bool GetIsKnockedDown()     const { return (model_state & 0x10) != 0; }
+        inline bool GetIsMoving()          const { return (model_state & 0x8) != 0; }
         inline bool GetIsAttacking()       const { return model_state == 96 || model_state == 1088 || model_state == 1120; }
-        inline bool GetIsCasting()         const { return model_state == 65 || model_state == 581; }
+        inline bool GetIsCasting()         const { return (model_state & 0x1) != 0; }
         inline bool GetIsIdle()            const { return model_state == 68 || model_state == 64 || model_state == 100; }
 
         // Composite bool, sometimes agents can be dead but have hp (e.g. packets are received in wrong order)

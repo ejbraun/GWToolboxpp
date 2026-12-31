@@ -37,14 +37,6 @@
 #include <filesystem>
 #include <ranges>
 
-#ifndef DBBOX_BUILD
-DLLAPI ToolboxPlugin* ToolboxPluginInstance()
-{
-    static SpeedrunScriptingTools instance;
-    return &instance;
-}
-#endif
-
 namespace {
     SpeedrunScriptingTools* activeScriptingTools = nullptr;
     GW::UI::UIMessage kSkillCooldownStart = (GW::UI::UIMessage)0x1000005d;
@@ -1416,6 +1408,8 @@ void SpeedrunScriptingTools::Initialize(ImGuiContext* ctx, const ImGuiAllocFns a
 {
     ToolboxUIPlugin::Initialize(ctx, allocator_fns, toolbox_dll);
     terminating = false;
+    isInLoadingScreen = false;
+    framesSinceLoadingFinished = 0;
     pendingDisplayDialogDecodes = 0;
     activeScriptingTools = this;
 
@@ -1429,7 +1423,7 @@ void SpeedrunScriptingTools::Initialize(ImGuiContext* ctx, const ImGuiAllocFns a
 
         triggerScripts(Trigger::InstanceLoad, [](auto) { return true; }, false);
     });
-    GW::UI::RegisterUIMessageCallback(&Interrupt_Entry, GW::UI::UIMessage::kAgentSkillCancelled, [this](GW::HookStatus*, GW::UI::UIMessage, void* wparam, void*) {
+    GW::UI::RegisterUIMessageCallback(&Interrupt_Entry, GW::UI::UIMessage::kAgentSkillInterrupted, [this](GW::HookStatus*, GW::UI::UIMessage, void* wparam, void*) {
         const auto parameters = *reinterpret_cast<SkillCastParameters*>(wparam);
         const auto player = GW::Agents::GetControlledCharacter();
         if (!player || parameters.agentId != player->agent_id) return;
@@ -1556,7 +1550,7 @@ void SpeedrunScriptingTools::SignalTerminate()
     GW::StoC::RemoveCallback<GW::Packet::StoC::DungeonReward>(&DungeonReward_Entry);
     GW::StoC::RemoveCallback<GW::Packet::StoC::DoACompleteZone>(&DoACompleteZone_Entry);
     GW::StoC::RemovePostCallback<GW::Packet::StoC::AgentAdd>(&AgentAdd_Entry);
-    GW::UI::RemoveUIMessageCallback(&Interrupt_Entry, GW::UI::UIMessage::kAgentSkillCancelled);
+    GW::UI::RemoveUIMessageCallback(&Interrupt_Entry, GW::UI::UIMessage::kAgentSkillInterrupted);
     GW::UI::RemoveUIMessageCallback(&FinishSkillCast_Entry, kSkillCooldownStart);
     GW::UI::RemoveUIMessageCallback(&BeginSkillCast_Entry, GW::UI::UIMessage::kAgentSkillStartedCast);
     GW::UI::RemoveUIMessageCallback(&GotoTargetDialog_Entry, GW::UI::UIMessage::kDialogBody);

@@ -18,6 +18,32 @@ namespace GW {
 
     typedef Array<PathingMap> PathingMapArray;
 
+#ifdef GWCA_NATIVE
+    struct PropTextureCallback {
+        /* +h0000 */ void* context;
+        /* +h0004 */ void* function; // called with one of the prop's model textures, the context and a flag (FUN_0073c450)
+    };
+    static_assert(sizeof(PropTextureCallback) == 0x8, "struct PropTextureCallback has incorrect size");
+
+    // Engine\Map\Props\PrApi.cpp: built and freed whole with the map (FUN_00739530, FUN_00739560 frees 0x228 bytes).
+    // No call removes a single prop: a prop is also listed in animated_props, the space partition and the collision data.
+    struct PropsContext {
+        /* +h0000 */ uint32_t pad1[0x1b];
+        /* +h006C */ Array<TList<PropByType>> propsByType;
+        /* +h007C */ uint32_t h007C[0xa];
+        /* +h00A4 */ Array<PropModelInfo> propModels;
+        /* +h00B4 */ Array<PropTextureCallback> texture_callbacks; // indexed by MapProp::texture_callback_index
+        /* +h00C4 */ uint32_t h00C4[0x34];
+        /* +h0194 */ Array<MapProp*> propArray;
+        /* +h01A4 */ uint32_t h01A4[0xF];
+        /* +h01E0 */ uint32_t animate_pass; // counts PrAnimate's passes over animated_props (FUN_0073c630); each prop it steps keeps the count
+        /* +h01E4 */ Array<MapProp*> animated_props; // stepped each frame by PrAnimate, which builds a prop's model first if it has none
+        /* +h01F4 */ uint32_t h01F4[0xD];
+    };
+    static_assert(offsetof(PropsContext, propArray) == 0x194, "struct PropsContext has incorrect layout");
+    static_assert(offsetof(PropsContext, animated_props) == 0x1E4, "struct PropsContext has incorrect layout");
+    static_assert(sizeof(PropsContext) == 0x228, "struct PropsContext has incorrect size");
+#else
     struct PropsContext {
         /* +h0000 */ uint32_t pad1[0x1b];
         /* +h006C */ Array<TList<PropByType>> propsByType;
@@ -27,7 +53,7 @@ namespace GW {
         /* +h0194 */ Array<MapProp*> propArray;
     };
     static_assert(sizeof(PropsContext) == 0x1A4, "struct PropsContext has incorrect size");
-
+#endif
     struct MapStaticData {
         /* +h0000 */ uint32_t h0000;
         /* +h0004 */ uint32_t h0004;

@@ -1,7 +1,7 @@
 #include "LootNotifier.h"
 
 #include <AsyncStringDecoder.h>
-#include <PluginUtils.h>
+#include <Utils/TextUtils.h>
 
 #include <GWCA/GameEntities/Agent.h>
 #include <GWCA/GameEntities/Item.h>
@@ -14,13 +14,6 @@
 
 #include <cstring>
 
-#ifndef DBBOX_BUILD
-DLLAPI ToolboxPlugin* ToolboxPluginInstance()
-{
-    static LootNotifier instance;
-    return &instance;
-}
-#endif
 
 namespace {
     constexpr auto RetryTimeout = std::chrono::seconds(5);
@@ -176,9 +169,9 @@ namespace {
 
 LootNotifier::LootNotifier()
 {
-    can_close = true;
     can_show_in_main_window = true;
-    show_title = false;
+    show_titlebar = false;
+    visible = true;
     tracked_items_ = {
         {.model_id = 32823},
         {.model_id = 32822},
@@ -189,10 +182,9 @@ LootNotifier::LootNotifier()
     };
 }
 
-void LootNotifier::Initialize(
-    ImGuiContext* context, const ImGuiAllocFns allocator_fns, const HMODULE toolbox_dll)
+void LootNotifier::Initialize()
 {
-    ToolboxUIPlugin::Initialize(context, allocator_fns, toolbox_dll);
+    Parent::Initialize();
     terminating_ = false;
     shared_state_ = std::make_shared<SharedState>();
     last_map_id_ = static_cast<uint32_t>(GW::Map::GetMapID());
@@ -200,7 +192,7 @@ void LootNotifier::Initialize(
     GW::StoC::RegisterPacketCallback<GW::Packet::StoC::ItemUpdateOwner>(
         &item_owner_hook_,
         [this](GW::HookStatus*, const GW::Packet::StoC::ItemUpdateOwner* packet) {
-            if (!terminating_ && packet) {
+            if (enabled_ && !terminating_ && packet) {
                 OnItemUpdateOwner(*packet);
             }
         });
@@ -217,7 +209,12 @@ void LootNotifier::SignalTerminate()
         shared_state_->completed.clear();
     }
     pending_drops_.clear();
-    ToolboxUIPlugin::SignalTerminate();
+    Parent::SignalTerminate();
+}
+
+bool LootNotifier::CanTerminate()
+{
+    return AsyncStringDecoder::PendingCount() == 0;
 }
 
 void LootNotifier::Terminate()
@@ -226,7 +223,7 @@ void LootNotifier::Terminate()
     pending_drops_.clear();
     handled_item_ids_.clear();
     drops_.clear();
-    ToolboxUIPlugin::Terminate();
+    Parent::Terminate();
 }
 
 void LootNotifier::OnItemUpdateOwner(const GW::Packet::StoC::ItemUpdateOwner& packet)
@@ -250,6 +247,7 @@ void LootNotifier::OnItemUpdateOwner(const GW::Packet::StoC::ItemUpdateOwner& pa
 
 void LootNotifier::Update(float)
 {
+    if (!enabled_) return;
     if (terminating_) {
         return;
     }
@@ -334,8 +332,8 @@ void LootNotifier::BeginDecode(const PendingDrop& pending)
     const auto state = shared_state_;
     if (encoded_item && *encoded_item) {
         AsyncStringDecoder::Decode(encoded_item, [state, request, requirement](const wchar_t* decoded) {
-            auto decorated = requirement + PluginUtils::WStringToString(decoded ? decoded : L"Unknown item");
-            CompleteDecode(state, request, true, PluginUtils::StringToWString(decorated).c_str());
+            auto decorated = requirement + TextUtils::WStringToString(decoded ? decoded : L"Unknown item");
+            CompleteDecode(state, request, true, TextUtils::StringToWString(decorated).c_str());
         });
     }
     else {
@@ -363,11 +361,11 @@ void LootNotifier::CompleteDecode(
     {
         std::scoped_lock lock(request->mutex);
         if (item) {
-            request->drop.item = PluginUtils::WStringToString(decoded ? decoded : L"");
+            request->drop.item = TextUtils::WStringToString(decoded ? decoded : L"");
             request->item_ready = true;
         }
         else {
-            request->drop.player = PluginUtils::WStringToString(decoded ? decoded : L"");
+            request->drop.player = TextUtils::WStringToString(decoded ? decoded : L"");
             request->player_ready = true;
         }
         ready = request->item_ready && request->player_ready && !request->queued;
@@ -421,14 +419,14 @@ std::string LootNotifier::Format(const std::string& pattern, const Drop& drop) c
 void LootNotifier::Notify(const Drop& drop) const
 {
     if (send_notification_ && PassesFilter(notification_filter_, drop.self)) {
-        const auto message = PluginUtils::StringToWString(
+        const auto message = TextUtils::StringToWString(
             Format(drop.self ? notification_format_self_ : notification_format_, drop));
         GW::Chat::WriteChat(GW::Chat::Channel::CHANNEL_GWCA1, message.c_str());
     }
     if (send_party_chat_
         && PassesFilter(party_chat_filter_, drop.self)
         && GW::PartyMgr::GetPartyPlayerCount() > 1) {
-        const auto message = PluginUtils::StringToWString(
+        const auto message = TextUtils::StringToWString(
             Format(drop.self ? party_chat_format_self_ : party_chat_format_, drop));
         GW::Chat::SendChat('#', message.c_str());
     }
@@ -436,7 +434,7 @@ void LootNotifier::Notify(const Drop& drop) const
 
 void LootNotifier::SendCongratulations(const Drop& drop) const
 {
-    const auto message = PluginUtils::StringToWString(
+    const auto message = TextUtils::StringToWString(
         Format(drop.self ? gz_format_self_ : gz_format_, drop));
     if (GW::PartyMgr::GetPartyPlayerCount() > 1) {
         GW::Chat::SendChat('#', message.c_str());
@@ -477,7 +475,7 @@ ImVec4 LootNotifier::RarityColor(const GW::Constants::Rarity rarity)
 
 void LootNotifier::Draw(IDirect3DDevice9*)
 {
-    if (!*GetVisiblePtr() || (drops_.empty() && !show_window_preview_)) {
+    if (!enabled_ || !visible || (drops_.empty() && !show_window_preview_)) {
         return;
     }
     if (apply_window_position_) {
@@ -512,11 +510,24 @@ void LootNotifier::Draw(IDirect3DDevice9*)
     ImGui::End();
 }
 
-void LootNotifier::DrawSettings()
+void LootNotifier::RegisterSettingsContent()
 {
-    ToolboxUIPlugin::DrawSettings();
+    ToolboxModule::RegisterSettingsContent(SettingsName(), nullptr, [this](const std::string&, bool open) {
+        if (open) DrawSettingsInternal();
+    }, 100.f);
+}
+
+void LootNotifier::DrawSettingsInternal()
+{
+    ImGui::SeparatorText("Loot");
+    if (ImGui::Checkbox("Enable Loot Notifier", &enabled_) && !enabled_) ResetInstanceState();
+    if (!enabled_) return;
+    if (ImGui::TreeNode("Loot window settings")) {
+        DrawSizeAndPositionSettings();
+        ImGui::TreePop();
+    }
     ImGui::TextUnformatted("Version 1.0.0 (recovered)");
-    ImGui::Checkbox("Show drop window", GetVisiblePtr());
+    ImGui::Checkbox("Show drop window", &visible);
     ImGui::Checkbox("Show window preview", &show_window_preview_);
     ImGui::Checkbox("Write local notifications", &send_notification_);
     DrawFilter("Notification filter", notification_filter_);
@@ -576,14 +587,16 @@ void LootNotifier::DrawSettings()
     }
 }
 
-void LootNotifier::LoadSettings(const wchar_t* folder)
+void LootNotifier::LoadSettings(SettingsDoc& doc, ToolboxIni* legacy)
 {
-    ToolboxUIPlugin::LoadSettings(folder);
+    Parent::LoadSettings(doc, legacy);
+    enabled_ = WasEnabledInDBBox("LootNotifier");
+    LoadSetting("enabled", enabled_);
     LoadSetting("send_notification", send_notification_);
     LoadSetting("send_party_chat", send_party_chat_);
-    LoadSetting("show_drop_window", *GetVisiblePtr());
+    LoadSetting("show_drop_window", visible);
     LoadSetting("show_window_preview", show_window_preview_);
-    LoadSetting("show_window_title", show_title);
+    LoadSetting("show_window_title", show_titlebar);
     LoadSetting("window_pos_x", window_pos_x_);
     LoadSetting("window_pos_y", window_pos_y_);
     LoadSetting("notification_filter", notification_filter_);
@@ -602,13 +615,14 @@ void LootNotifier::LoadSettings(const wchar_t* folder)
     apply_window_position_ = true;
 }
 
-void LootNotifier::SaveSettings(const wchar_t* folder)
+void LootNotifier::SaveSettings(SettingsDoc& doc)
 {
+    SaveSetting("enabled", enabled_);
     SaveSetting("send_notification", send_notification_);
     SaveSetting("send_party_chat", send_party_chat_);
-    SaveSetting("show_drop_window", *GetVisiblePtr());
+    SaveSetting("show_drop_window", visible);
     SaveSetting("show_window_preview", show_window_preview_);
-    SaveSetting("show_window_title", show_title);
+    SaveSetting("show_window_title", show_titlebar);
     SaveSetting("window_pos_x", window_pos_x_);
     SaveSetting("window_pos_y", window_pos_y_);
     SaveSetting("notification_filter", notification_filter_);
@@ -621,5 +635,5 @@ void LootNotifier::SaveSettings(const wchar_t* folder)
     SaveSetting("gz_format_self", gz_format_self_);
     SaveSetting("tracked_defs", tracked_items_);
     SaveSetting("settings_version", 1u);
-    ToolboxUIPlugin::SaveSettings(folder);
+    Parent::SaveSettings(doc);
 }

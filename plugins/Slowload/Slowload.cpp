@@ -16,14 +16,6 @@
 
 #include <Keys.h>
 
-#ifndef DBBOX_BUILD
-DLLAPI ToolboxPlugin* ToolboxPluginInstance()
-{
-    static Slowload instance;
-    return &instance;
-}
-#endif
-
 void logMessage(std::string_view message)
 {
     const auto wMessage = std::wstring{message.begin(), message.end()};
@@ -274,7 +266,7 @@ void Slowload::SignalTerminate()
     if (status == Status::WaitingInLoadScreen) {
         stopSlowLoad();
     }
-    else {
+    else if (status != Status::StoppingSlowload) {
         status = Status::Inactive;
     }
     GW::StoC::RemoveCallback<GW::Packet::StoC::InstanceLoadFile>(&instanceLoadEntry);

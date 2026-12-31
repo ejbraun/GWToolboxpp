@@ -25,11 +25,11 @@
 #include <GWCA/Utilities/Hook.h>
 #include <GWCA/Utilities/Scanner.h>
 
-#include "PluginUtils.h"
+#include <Utils/TextUtils.h>
 #include "AsyncStringDecoder.h"
-#include "ImGuiCppWrapper.h"
+#include <ImGuiAddons.h>
 #include "BackupManager.h"
-#include "../Scripting/io.h"
+#include <Logger.h>
 
 #include <atomic>
 #include <charconv>
@@ -53,7 +53,7 @@ namespace
 
     bool needToFetchBagItems = false;
 
-    std::map<GW::Constants::Bag, std::vector<InventoryItem>> available_items;
+    std::map<GW::Constants::Bag, std::vector<SkinInventoryItem>> available_items;
     struct DecodeEntry {
         std::wstring decoded;
         bool pending = false;
@@ -83,7 +83,7 @@ namespace
         }
     };
     struct OriginalItem {
-        InventoryItem identity;
+        SkinInventoryItem identity;
         ItemAppearance original;
         ItemAppearance applied;
     };
@@ -120,7 +120,7 @@ namespace
             return "";
         }
         if (entry.pending) return "";
-        return PluginUtils::WStringToString(entry.decoded);
+        return TextUtils::WStringToString(entry.decoded);
     }
 
     std::optional<uint32_t> toInt(const std::string& str)
@@ -216,7 +216,7 @@ namespace
             [](const auto& a, const auto& b) { return a.mod == b.mod; });
     }
 
-    bool drawItemSelector(InventoryItem& inventoryItem)
+    bool drawItemSelector(SkinInventoryItem& inventoryItem)
     {
         auto changed = false;
         auto bagName = [](GW::Constants::Bag bag) -> const char* {
@@ -267,7 +267,7 @@ namespace
                 forEachItem([&](const GW::Item* item)
                 {
                     const auto bag = item->bag ? item->bag->bag_id() : GW::Constants::Bag::Backpack;
-                    available_items[bag].push_back(InventoryItem{item->model_id, item->single_item_name ? item->single_item_name : L"", extractMods(item)});
+                    available_items[bag].push_back(SkinInventoryItem{item->model_id, item->single_item_name ? item->single_item_name : L"", extractMods(item)});
                     return false;
                 });
                 needToFetchBagItems = false;
@@ -491,7 +491,7 @@ namespace
         GW::StoC::EmulatePacket(&packet2);
 
         if (!transmo.nameToApply.empty()) {
-            auto name = PluginUtils::StringToWString(transmo.nameToApply);
+            auto name = TextUtils::StringToWString(transmo.nameToApply);
             if (name.size() > 31) name.resize(31);
             const auto encodedName = L"\x108\x107" + name + L"\x1";
             GW::Packet::StoC::AgentName packet{};
@@ -522,7 +522,7 @@ namespace
         ImGui::Text("Model file (hex):"); ImGui::SameLine();
         ImGui::SetNextItemWidth(90.f);
         ImGui::PushID(1);
-        ImGui::InputText("##npcmf", &npcTransmog.npcModelFileID);
+        ImGui::InputText("##npcmf", npcTransmog.npcModelFileID, std::max<size_t>(npcTransmog.npcModelFileID.size() + 64, 256));
         if (ImGui::IsItemHovered()) ImGui::SetTooltip("Primary model file (mesh/skeleton), hex.");
         ImGui::PopID();
 
@@ -530,7 +530,7 @@ namespace
         ImGui::Text("Extra file (hex):"); ImGui::SameLine();
         ImGui::SetNextItemWidth(90.f);
         ImGui::PushID(2);
-        ImGui::InputText("##npcef", &npcTransmog.npcModelFileData);
+        ImGui::InputText("##npcef", npcTransmog.npcModelFileData, std::max<size_t>(npcTransmog.npcModelFileData.size() + 64, 256));
         if (ImGui::IsItemHovered()) ImGui::SetTooltip("Secondary model file (e.g. armor overlay), hex. Leave as 0x if unused.");
         ImGui::PopID();
         ImGui::SameLine();
@@ -538,7 +538,7 @@ namespace
         ImGui::Text("Flags (hex):"); ImGui::SameLine();
         ImGui::SetNextItemWidth(90.f);
         ImGui::PushID(3);
-        ImGui::InputText("##npcfl", &npcTransmog.flags);
+        ImGui::InputText("##npcfl", npcTransmog.flags, std::max<size_t>(npcTransmog.flags.size() + 64, 256));
         if (ImGui::IsItemHovered()) ImGui::SetTooltip("NPC rendering flags, hex. Use \"Copy from target\" to fill.");
         ImGui::PopID();
 
@@ -583,7 +583,7 @@ namespace
         ImGui::Text("Model file (hex):"); ImGui::SameLine();
         ImGui::SetNextItemWidth(90.f);
         ImGui::PushID(3);
-        changed |= ImGui::InputText("##miniitemskin", &minipetTransmog.replacementItemModelFileID);
+        changed |= ImGui::InputText("##miniitemskin", minipetTransmog.replacementItemModelFileID, std::max<size_t>(minipetTransmog.replacementItemModelFileID.size() + 64, 256));
         if (ImGui::IsItemHovered()) ImGui::SetTooltip("Overrides the item's model file in your inventory. Leave as 0x to keep original.");
         ImGui::PopID();
         ImGui::Unindent();
@@ -595,7 +595,7 @@ namespace
         ImGui::Text("Name:"); ImGui::SameLine();
         ImGui::SetNextItemWidth(160.f);
         ImGui::PushID(0);
-        ImGui::InputText("##mininame", &minipetTransmog.npcTransmog.nameToApply);
+        ImGui::InputText("##mininame", minipetTransmog.npcTransmog.nameToApply, std::max<size_t>(minipetTransmog.npcTransmog.nameToApply.size() + 64, 256));
         if (ImGui::IsItemHovered()) ImGui::SetTooltip("Name shown above the minipet on terrain. Leave empty to keep the original.");
         ImGui::PopID();
         if (minipetTransmog.npcTransmog.nameToApply.size() > 31) 
@@ -694,19 +694,12 @@ namespace
 
     } // namespace
 
-#ifndef DBBOX_BUILD
-DLLAPI ToolboxPlugin* ToolboxPluginInstance()
-{
-    static SkinChanger instance;
-    return &instance;
-}
-#endif
 
-void SkinChanger::LoadSettings(const wchar_t* folder)
+void SkinChanger::LoadSettings(SettingsDoc& doc, ToolboxIni* legacy)
 {
     const std::scoped_lock lock(skinChangerMutex);
-    ToolboxPlugin::LoadSettings(folder);
-    BackupManager::getInstance().initialize(folder);
+    Parent::LoadSettings(doc, legacy);
+    BackupManager::getInstance().initialize(file.parent_path().wstring());
 
     std::string itemChangesSetting;
     std::string minipetTransmogsSetting;
@@ -722,7 +715,7 @@ void SkinChanger::LoadSettings(const wchar_t* folder)
     loadFromIniFile(ini);
 }
 
-void SkinChanger::SaveSettings(const wchar_t* folder)
+void SkinChanger::SaveSettings(SettingsDoc&)
 {
     const std::scoped_lock lock(skinChangerMutex);
     std::string itemsToSave;
@@ -761,15 +754,14 @@ void SkinChanger::SaveSettings(const wchar_t* folder)
     }
     SaveSetting(VAR_NAME(minipetTransmogs), transmogsToSave);
 
-    ToolboxPlugin::SaveSettings(folder);
-
-    if (itemChanges.size() || minipetTransmogs.size()) BackupManager::getInstance().save(PluginUtils::StringToWString(Name()), GetSettingFile(folder));
+    if (SavePluginSettings() && (!itemChanges.empty() || !minipetTransmogs.empty())) {
+        BackupManager::getInstance().save(TextUtils::StringToWString(Name()), file);
+    }
 }
 
-void SkinChanger::DrawSettings()
+void SkinChanger::DrawSettingsInternal()
 {
     const std::scoped_lock lock(skinChangerMutex);
-    ToolboxPlugin::DrawSettings();
 
     if (GW::Map::GetInstanceType() == GW::Constants::InstanceType::Loading || !GW::Agents::GetControlledCharacter()) 
     {
@@ -791,7 +783,7 @@ void SkinChanger::DrawSettings()
 
             ImGui::Text("New model file ID:"); ImGui::SameLine();
             ImGui::SetNextItemWidth(100.f);
-            refreshItems |= ImGui::InputText("##modelfileid", &itemChange.modelFileID);
+            refreshItems |= ImGui::InputText("##modelfileid", itemChange.modelFileID, std::max<size_t>(itemChange.modelFileID.size() + 64, 256));
             if (ImGui::IsItemHovered())
                 ImGui::SetTooltip("Model file ID to apply to this item (hex, e.g. 0x7F5). Applies to items already loaded.");
             std::erase_if(itemChange.modelFileID, [](auto c) { return std::isspace(c); });
@@ -988,10 +980,10 @@ bool SkinChanger::applyOverrideToItem(GW::Item* item) const
     return true;
 }
 
-void SkinChanger::Initialize(ImGuiContext* ctx, ImGuiAllocFns allocator_fns, HMODULE toolbox_dll)
+void SkinChanger::Initialize()
 {
     const std::scoped_lock lock(skinChangerMutex);
-    ToolboxPlugin::Initialize(ctx, allocator_fns, toolbox_dll);
+    ToolboxModule::Initialize();
     activeSkinChanger = this;
 
     // Reset transient state so a plugin reload always starts clean.
@@ -1031,7 +1023,7 @@ void SkinChanger::Initialize(ImGuiContext* ctx, ImGuiAllocFns allocator_fns, HMO
     const auto duplicate = notifyAddress ? GW::Scanner::FindNth(notifyPattern, notifyMask, 1) : 0;
     NotifyItemChanged = notifyAddress && !duplicate ? reinterpret_cast<NotifyItemChanged_pt>(notifyAddress) : nullptr;
     if (!NotifyItemChanged) {
-        logMessage("Live appearance refresh is unavailable; skins will apply on the next game item update.", Name());
+        Log::Warning("Live appearance refresh is unavailable; skins will apply on the next game item update.");
     }
 
     GW::StoC::RegisterPostPacketCallback<GW::Packet::StoC::InstanceLoadFile>(&InstanceLoadFile_Entry, [this](GW::HookStatus*, const GW::Packet::StoC::InstanceLoadFile*) {
@@ -1050,44 +1042,44 @@ void SkinChanger::Initialize(ImGuiContext* ctx, ImGuiAllocFns allocator_fns, HMO
             status->blocked = false;
             return;
         }
-        const auto arg1 = PluginUtils::ToLower(argv[1]);
-        const auto pluginName = PluginUtils::StringToWString(instance->Name());
+        const auto arg1 = TextUtils::ToLower(argv[1]);
+        const auto pluginName = TextUtils::StringToWString(instance->Name());
 
 
         std::filesystem::path iniToLoad;
-        if (arg1 != PluginUtils::ToLower(pluginName)) {
+        if (arg1 != TextUtils::ToLower(pluginName)) {
             status->blocked = false;
             return;
         }
-        if (argc < 3 || PluginUtils::ToLower(argv[2]) == L"recent") {
-            logMessage("Restore most recent backup", instance->Name());
+        if (argc < 3 || TextUtils::ToLower(argv[2]) == L"recent") {
+            Log::Info("Restore most recent backup");
             iniToLoad = BackupManager::getInstance().load(pluginName, BackupManager::LoadType::Latest);
         }
-        else if (PluginUtils::ToLower(argv[2]) == L"largest") {
-            logMessage("Restore largest backup", instance->Name());
+        else if (TextUtils::ToLower(argv[2]) == L"largest") {
+            Log::Info("Restore largest backup");
             iniToLoad = BackupManager::getInstance().load(pluginName, BackupManager::LoadType::Largest);
         }
-        else if (PluginUtils::ToLower(argv[2]) == L"list") {
-            logMessage("Available backups:", instance->Name());
+        else if (TextUtils::ToLower(argv[2]) == L"list") {
+            Log::Info("Available backups:");
             const auto paths = BackupManager::getInstance().list(pluginName);
             for (const auto& path : paths) {
                 const auto name = path.filename().string().substr(0, 1);
                 const auto time = std::format("{:%Y-%m-%d %H:%M}", std::filesystem::last_write_time(path));
                 const auto size = std::filesystem::file_size(path);
-                logMessage(std::format("Backup {}, Last change {}, File size {}", name, time, size), instance->Name());
+                Log::Info("Backup %s, Last change %s, File size %llu", name.c_str(), time.c_str(), size);
             }
         }
-        else if (PluginUtils::ToLower(argv[2]) == L"help") {
-            logMessage("Type \"/restore " + std::string{instance->Name()} + " recent\" to restore the most recent backup", instance->Name());
-            logMessage("Type \"/restore " + std::string{instance->Name()} + " largest\" to restore the largest backup", instance->Name());
-            logMessage("Type \"/restore " + std::string{instance->Name()} + " list\" to show the available backups", instance->Name());
-            logMessage("Type \"/restore " + std::string{instance->Name()} + " $NUMBER\" to restore a specific backup", instance->Name());
-            logMessage("Type \"/restore " + std::string{instance->Name()} + " help\" to show this menu", instance->Name());
+        else if (TextUtils::ToLower(argv[2]) == L"help") {
+            Log::Info("Type \"/restore %s recent\" to restore the most recent backup", instance->Name());
+            Log::Info("Type \"/restore %s largest\" to restore the largest backup", instance->Name());
+            Log::Info("Type \"/restore %s list\" to show the available backups", instance->Name());
+            Log::Info("Type \"/restore %s $NUMBER\" to restore a specific backup", instance->Name());
+            Log::Info("Type \"/restore %s help\" to show this menu", instance->Name());
         }
         else {
             try {
                 const auto index = std::stoi(argv[2]);
-                logMessage("Restore backup " + std::to_string(index), instance->Name());
+                Log::Info("Restore backup %d", index);
                 iniToLoad = BackupManager::getInstance().load(pluginName, BackupManager::LoadType::Index, index);
             } catch (...) {
                 status->blocked = false;
@@ -1096,7 +1088,17 @@ void SkinChanger::Initialize(ImGuiContext* ctx, ImGuiAllocFns allocator_fns, HMO
         }
         if (!iniToLoad.empty()) {
             ToolboxIni ini;
-            PLUGIN_ASSERT(ini.LoadIfExists(iniToLoad) == SI_OK);
+            SettingsDoc backup;
+            if (backup.LoadFile(iniToLoad)) {
+                for (const auto* key : {VAR_NAME(itemChanges), VAR_NAME(minipetTransmogs)}) {
+                    std::string value;
+                    if (backup.Get(instance->Name(), key, value)) ini.SetValue(instance->Name(), key, value.c_str());
+                }
+            }
+            else if (ini.LoadIfExists(iniToLoad) != SI_OK) return;
+            if (!ini.KeyExists(instance->Name(), VAR_NAME(itemChanges)) && !ini.KeyExists(instance->Name(), VAR_NAME(minipetTransmogs))) {
+                return Log::Warning("No SkinChanger settings found in this backup.");
+            }
             ini.location_on_disk = iniToLoad;
             instance->loadFromIniFile(ini);
         }
@@ -1189,7 +1191,7 @@ bool SkinChanger::CanTerminate()
 void SkinChanger::SignalTerminate()
 {
     const std::scoped_lock lock(skinChangerMutex);
-    ToolboxPlugin::SignalTerminate();
+    ToolboxModule::SignalTerminate();
 
     GW::StoC::RemovePostCallback<GW::Packet::StoC::InstanceLoadFile>(&InstanceLoadFile_Entry);
     GW::StoC::RemoveCallback<GW::Packet::StoC::ItemGeneral_FirstID>(&ItemGeneral_Entry);

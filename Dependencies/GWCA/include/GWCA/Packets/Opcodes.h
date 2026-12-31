@@ -1,5 +1,9 @@
 #pragma once
 
+#ifdef GWCA_NATIVE
+#include "../../../sdk/include/GWCA/Packets/Opcodes.h"
+#else
+
 #define GAME_SMSG_TRADE_REQUEST                     (0x0000) // 0
 #define GAME_SMSG_TRADE_TERMINATE                   (0x0001) // 1
 #define GAME_SMSG_TRADE_CHANGE_OFFER                (0x0002) // 2
@@ -225,3 +229,4 @@
 #define GAME_SMSG_PARTY_SEARCH_REMOVE               (0x01DF + GWCA_SMSG_SHIFT) // 479
 #define GAME_SMSG_PARTY_SEARCH_SIZE                 (0x01E0 + GWCA_SMSG_SHIFT) // 480
 #define GAME_SMSG_PARTY_SEARCH_TYPE                 (0x01E1 + GWCA_SMSG_SHIFT) // 481
+#endif

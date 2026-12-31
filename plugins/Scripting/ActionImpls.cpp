@@ -644,7 +644,7 @@ void SkillCastAction::beginCast(const size_t slot)
     state->castAllowance = std::chrono::duration<float>{std::clamp(2.f * (data->activation + data->aftercast), 0.f, 30.f)};
 
     // Short casts can evade player->skill polling; require the completion events also used by Skill Monitor.
-    for (const auto message : {GW::UI::UIMessage::kAgentSkillActivated, GW::UI::UIMessage::kAgentSkillActivatedInstantly, GW::UI::UIMessage::kAgentSkillCancelled}) {
+    for (const auto message : {GW::UI::UIMessage::kAgentSkillActivated, GW::UI::UIMessage::kAgentSkillActivatedInstantly, GW::UI::UIMessage::kAgentSkillCancelled, GW::UI::UIMessage::kAgentSkillInterrupted}) {
         GW::UI::RegisterUIMessageCallback(&state->hook, message,
             [state](GW::HookStatus* status, const GW::UI::UIMessage message, void* wparam, void*) {
                 const auto dispatch = state->dispatch.load();
@@ -654,7 +654,7 @@ void SkillCastAction::beginCast(const size_t slot)
                     || !packet || packet->agent_id != state->agentId || packet->skill_id != state->skillId) return;
                 auto expected = ActionStatus::Running;
                 state->result.compare_exchange_strong(expected,
-                    message == GW::UI::UIMessage::kAgentSkillCancelled ? ActionStatus::Error : ActionStatus::Complete);
+                    (message == GW::UI::UIMessage::kAgentSkillCancelled || message == GW::UI::UIMessage::kAgentSkillInterrupted) ? ActionStatus::Error : ActionStatus::Complete);
             }, 0x8000);
     }
 

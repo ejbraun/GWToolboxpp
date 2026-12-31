@@ -1013,13 +1013,22 @@ namespace {
                     } break;
                 }
                 if (settings.combine_overhead_numbers && !status->blocked) {
-                    // If a damage floater is already created, add together the amounts and destroy the old one, instead of creating a new floater for each hit
-                    if (const auto existing = GW::UI::GetChildFrame(GW::UI::GetFrameByLabel(L"Game"), 6, 0x1000000 + packet->agent_id)) {
-                        if (existing && existing->IsCreated()) {
-                            const auto context = (int*)GW::UI::GetFrameContext(existing);
-                            packet->amount += context[0x10];
-                            GW::UI::DestroyUIComponent(existing);
+                    // The client still owns the old floater while the replacement is being created.
+                    const auto floaters = GW::UI::GetChildFrame(GW::UI::GetFrameByLabel(L"Game"), 6);
+                    const auto floater_id = 0x1000000 + packet->agent_id;
+                    GW::UI::Frame* existing = nullptr;
+                    if (floaters) {
+                        for (auto& relation : floaters->relation.children) {
+                            const auto frame = relation.GetFrame();
+                            if (relation.child_offset_id == floater_id && frame && frame->IsCreated() && frame->IsVisible()) {
+                                existing = frame;
+                                break;
+                            }
                         }
+                    }
+                    if (const auto context = existing ? static_cast<int*>(GW::UI::GetFrameContext(existing)) : nullptr) {
+                        packet->amount += context[0x10];
+                        GW::UI::SetFrameVisible(existing, false);
                     }
                 }
             } break;
@@ -1114,11 +1123,11 @@ namespace {
 
     void OnDialogButton(GW::UI::DialogButtonInfo* packet)
     {
-        if (settings.auto_open_locked_chest_with_key && wcscmp(packet->message, L"\x8101\x7F88\x10A\x8101\x13BE\x1") == 0) {
+        if (settings.auto_open_locked_chest_with_key && wcscmp(packet->message, GW::EncStrings::UseChestKey) == 0) {
             // Auto use key
             DialogModule::SendDialog(packet->dialog_id);
         }
-        if (settings.auto_open_locked_chest && wcscmp(packet->message, L"\x8101\x7f88\x010a\x8101\x730e\x1") == 0) {
+        if (settings.auto_open_locked_chest && wcscmp(packet->message, GW::EncStrings::UseChestLockpick) == 0) {
             // Auto use lockpick
             DialogModule::SendDialog(packet->dialog_id);
         }

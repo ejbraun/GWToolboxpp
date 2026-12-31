@@ -1,10 +1,8 @@
 # SCTracker
 
-Client-side data collection for a GW1 speedclear run tracker (Go backend, Postgres, React
-frontend, [gwsctracker.com](https://gwsctracker.com)). GWToolboxdll's own Objective Timer already
-records per-run timing/objective data (`runs/ObjectiveTimerRuns_*.json`), but has no concept of
-party composition or how a run ended — this plugin fills that gap without requiring any changes to
-GWToolboxdll itself.
+Enable **SCTracker** in Toolbox Settings and configure it under **Settings → Third Party Integrations**.
+It starts disabled. SCTracker adds party composition and run outcomes to the timing data collected
+by Toolbox’s Objective Timer. It can sync these records with [gwsctracker.com](https://gwsctracker.com).
 
 ## What it does
 
@@ -35,12 +33,12 @@ GWToolboxdll itself.
   can be joined against GWToolboxdll's own `runs\ObjectiveTimerRuns_*.json`. This is the durable
   record; it's written regardless of whether backend sync is configured or succeeds.
 - `SCTracker.log` — one line per failed publish attempt (HTTP status + truncated response body).
-  Plugins can't write to GWToolboxdll's own `log.txt`, so this is the only place sync failures show
-  up.
+  This separate log keeps the existing troubleshooting path.
 
 ## Settings
 
-Set a **Machine Key** in the plugin's settings panel to enable backend sync (registered per-machine
-on gwsctracker.com). Leave it blank to keep local logging only — nothing is sent anywhere.
+The first launch imports the old machine key and sync position into GWTBExtended.json even if
+SCTracker stays disabled. Treat that file as private. Enabling SCTracker with a saved key resumes
+sync. Leave **Machine Key** blank to keep runs local. Keys are registered per machine on gwsctracker.com.
 
 The backend base URL (`gwsctracker.com`) is hardcoded; there's no user-facing option for it.

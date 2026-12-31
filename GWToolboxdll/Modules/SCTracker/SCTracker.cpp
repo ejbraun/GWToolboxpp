@@ -152,8 +152,7 @@ namespace {
 
     // Marks Dhuum's agent turning hostile (GAME_SMSG_AGENT_UPDATE_ALLEGIANCE). Same signal
     // ObjectiveTimerWindow::AddUWObjectiveSet() uses to start its "Dhuum" objective
-    // (GWToolboxdll/Windows/ObjectiveTimerWindow.cpp) - mirrored here rather than read from that
-    // module, since plugins can't include GWToolboxdll's internal headers.
+    // (GWToolboxdll/Windows/ObjectiveTimerWindow.cpp).
     constexpr uint32_t kDhuumHostileAllegianceBits = 0x6D6F6E31;
 
     // Native mission-objective id for UW's "Dhuum" objective (GAME_SMSG_MISSION_OBJECTIVE_COMPLETE).
@@ -350,8 +349,7 @@ namespace {
     // present, which is what a first attempt at fixed-position matching got wrong.
     constexpr wchar_t kGhastlySummoningStoneItemToken[] = L"\x8102\x5cc3";
 
-    // Mirrors GWToolboxdll/Modules/ChatFilter.cpp's identically-named helpers (verbatim logic) -
-    // reimplemented here since plugins can't include GWToolboxdll-internal headers. Used to parse the
+    // Mirrors the file-local helpers in GWToolboxdll/Modules/ChatFilter.cpp to parse the
     // "<player> drops/picks up <item>"-family chat messages for gambling-stone attribution (both drop
     // and pickup - see OnWriteToChatLog).
     size_t GetSegmentLength(const wchar_t* encoded_segment)
@@ -431,9 +429,7 @@ namespace {
         return Resources::GetPath(L"runs");
     }
 
-    // Own log file, separate from GWToolboxdll's log.txt (which plugins can't write to - it's not part
-    // of the exported surface, and Debug builds hold it open without shared-write access). Lives next to
-    // the runs/ folder rather than in it, since it isn't run data.
+    // Keep the former plugin's log next to runs/ so existing diagnostics still find sync failures.
     void AppendLog(const std::string& line)
     {
         const auto runs_folder = GetRunsFolder();

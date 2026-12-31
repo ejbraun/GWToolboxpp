@@ -1,14 +1,18 @@
 ---
 title: "Integrations"
-description: "Connecting GWToolbox++ to Discord, Teamspeak 5, Twitch, and LiveSplit for rich presence, voice, chat, and autosplitting."
+description: "Connecting GWToolbox++ to Discord, Teamspeak 5, Twitch, SCTracker, and LiveSplit for rich presence, voice, chat, and autosplitting."
 section: features
 ---
 
 import ToolboxPath from '../../components/ToolboxPath.astro';
 
-All settings for this feature live under <ToolboxPath steps={["Settings", "Third Party Integration"]} />.
+Configure integrations under <ToolboxPath steps={["Settings", "Third Party Integrations"]} />.
 
-GWToolbox++ offers several integrations with external services to enhance your Guild Wars experience.
+## SCTracker
+
+SCTracker starts disabled. Enable it in **Toolbox Settings** to record party composition and run outcomes in the local `runs` folder. Open **Third Party Integrations** to configure sync and voting.
+
+When you upgrade, Toolbox imports the old SCTracker machine key and sync position into `GWTBExtended.json` even if SCTracker stays disabled. Keep this file private. Enabling SCTracker with a saved key resumes sync to [gwsctracker.com](https://gwsctracker.com). Leave **Machine Key** blank for local logging only.
 
 ## Discord Integration
 

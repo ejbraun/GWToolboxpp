@@ -1,6 +1,6 @@
 # In-process GWCA for Win32
 
-New Win32 configurations default to `GWTOOLBOX_NATIVE_GWCA=ON`. GWCA runs inside `GWToolboxdll.dll`. Bundled plugins link to the same callbacks, contexts and hooks. Existing build directories retain their cached option. Set it to `OFF` to reproduce the old 4.8.5 DLL build. WebAssembly is unchanged.
+Win32 builds compile GWCA directly into `GWToolboxdll.dll`. Built-in features and external plugins share callbacks, contexts and hooks. WebAssembly is unchanged.
 
 Players update one host DLL. The build embeds a small, code-free export forwarder. On startup Toolbox writes or repairs `Documents\GWToolboxpp\<ComputerName>\compatibility\gwca.dll`, compares every byte with the embedded resource, then loads the verified file by absolute path before opening plugins. This path is independent of the active profile. Keep the host name `GWToolboxdll.dll` because the forwarder names it explicitly. If another GWCA is already loaded or the file cannot be verified, Toolbox logs the error and refuses external plugins. Close other clients using an outdated copy before retrying a replacement.
 
@@ -8,7 +8,7 @@ Players update one host DLL. The build embeds a small, code-free export forwarde
 | --- | --- |
 | Official 8.36 plugins | `GWToolboxPlugin_GetApi` v1, SDK 4.13.5.0 with `GWCA_ValidateApi` and 554 C functions |
 | Legacy plugins such as GWSCLog | `ToolboxPluginInstance` when the C entry point is absent, 790 named exports and the 4.8.10.0 version check |
-| Fork plugins | Link to the host. The fork keeps its DBBox child interface, version metadata and update lifecycle. |
+| Built-in features | SCTracker and the former DBBox features run inside Toolbox and use its native GWCA directly. |
 
 The host checks the C API version and required entries before initializing a plugin. A declared but invalid C interface fails validation. The legacy C++ path still depends on the plugin's compiler ABI and data layouts. A matching name list alone cannot verify that a plugin behaves correctly.
 
@@ -20,23 +20,23 @@ Use the repository's normal vcpkg environment. From the repository root, these P
 
 ```powershell
 $out = "$PWD\build-native\bin"
-cmake --preset vcpkg -B build-native -DGWTOOLBOX_NATIVE_GWCA=ON "-DCMAKE_RUNTIME_OUTPUT_DIRECTORY_RELWITHDEBINFO=$out"
-cmake --build build-native --config RelWithDebInfo --target GWToolboxdll DBBox SCTracker ExamplePlugin
-python Dependencies/GWCA/native/tests/verify_build.py "$out\GWToolboxdll.dll" "$out\DBBox.dll" "$out\SCTracker.dll" "$out\ExamplePlugin.dll" --forwarder "$PWD\build-native\GWToolboxdll\compatibility\gwca.dll"
+cmake --preset vcpkg -B build-native "-DCMAKE_RUNTIME_OUTPUT_DIRECTORY_RELWITHDEBINFO=$out"
+cmake --build build-native --config RelWithDebInfo --target GWToolboxdll ExamplePlugin
+python Dependencies/GWCA/native/tests/verify_build.py "$out\GWToolboxdll.dll" "$out\ExamplePlugin.dll" --forwarder "$PWD\build-native\GWToolboxdll\compatibility\gwca.dll"
 ```
 
-Run the last command in a developer shell with `dumpbin.exe` available. It verifies both export sets, every forwarder target, the embedded copy, and the host imports of each bundled plugin. Omit ExamplePlugin if the example target is disabled. External plugins with direct `gwca.dll` imports use the compatibility module and are outside this bundled-plugin check.
+Run the last command in a developer shell with dumpbin.exe available. It verifies both export sets, every forwarder target, the embedded copy and the example plugin’s host imports. Omit ExamplePlugin if the example target is disabled.
 
 ## What changed
 
-- The native build embeds only the export forwarder. The 4.8.5 DLL build retains the runtime resource, delay loader, binary patches and legacy detours.
+- The forwarder combines SDK exports with the frozen names in LegacyExports.txt. The production build needs no external GWCA binary.
 - Manual and automatic target changes apply the standard target filter and clear stale IDs independently. Native Toolbox permits filtered NPCs only when both **Enable TAS functionality** and **Allow targeting of hidden NPCs** are on under **Settings → General → ToS**. Key events resolve the active input frame and queue key release for the next game tick.
 - The game thread dispatches on `EventID::kRenderFinished` at altitude `-0x8000`. The first queued context capture reads the game's static TLS block. Friend notifications use the shared event dispatcher. Party requests select their row through the party window.
 - `CharContext` is 0x450 bytes. District, language, current map, current map type, player flags, player number and email are at 0x22c, 0x230, 0x238, 0x240, 0x2ac, 0x2b0 and 0x3d0. The old progress-bar pointer could not be confirmed, so its region remains opaque.
 - `ItemFormula` is 24 bytes. The implementation reads the count and address from the indexed client lookup. The tested client has 1,509 formulas, 3,499 skills and 898 map slots. The added map slots have no invented names.
 - The native packet types and opcodes follow the SDK. The packet table has 488 slots. The new slot at 0x194 moves later 4.8.5.0 opcodes by one. `InstanceLoadInfo` is 0x19a and 32 bytes, including the final word at offset 0x1c. The native UI enum includes slots 0x10000113, 0x10000148 and 0x10000181. The native headers distinguish skill cancellations from interruptions. Inventory, controlled character and map props match the SDK sizes 0xac, 0x130 and 0x228.
 
-The native source lives outside the vendored `source` directory. The shared headers under `Dependencies/GWCA/include` also contain native layout branches. Reconcile those changes when using `tools/update_gwca.py`, which replaces the vendored headers.
+The native source lives outside the vendored `source` directory. The shared headers under `Dependencies/GWCA/include` also use the native layouts. Reconcile those changes when using `tools/update_gwca.py`, which replaces the vendored headers.
 
 ## Offline verification
 

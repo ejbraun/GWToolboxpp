@@ -59,8 +59,7 @@ public:
     // plugin is background data collection with no always-on window.
     void Draw(IDirect3DDevice9*) override;
 
-    // Destroying an in-flight publish_request/submit_request blocks (joins the background HTTP
-    // thread); deferring unload until both are done avoids freezing the host UI on plugin disable.
+    // Destroying an in-flight request joins its worker and would block the UI on disable.
     bool CanTerminate() override
     {
         return (!publish_request || publish_request->IsCompleted())

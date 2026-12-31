@@ -50,3 +50,36 @@
 
 ## v9 - 2026-10-22
 - Fixed build compatibility bug.
+
+## v10 - 2026-12-31
+Happy New Year!
+- "/useskill" followed by empty space works as originally intended, turning off the queue
+- Added a "ToS" collapsable section in Settings -> General. This section is essentially turning on/off functions that were originally removed from Toolbox and include (but not limited to) the following:
+	- Enable ToS functionality -> anything in this section only works if this is enabled
+	- Allow chat commands to be used while GW is not in focus
+	- Allow multiple skills to be used with /useskill
+	- Allow targeting of hidden NPCs -> used for minipets and other hidden NPCs that base TB blocked.
+	- WHY? Eventually SCTracker/GWBuddy will be marking personal runs as either Pure, Standard, or TAS so that they're measured separately. TAS includes any SST, rawdialogs (not dialog 0), etc that might be used which blatantly break ToS. This is not in yet but will eventually be.
+- Many plugins and their functionality was moved into the base toolbox dll. You no longer need plugins (or dbbox) for the following:
+	- AgentPopTimer (moved to Timer module/settings under its own section, still has its standlone windows)
+	- DeathPenaltyTimer (moved to Timer module/settings under its own section, still has its standlone windows)
+	- HeartbeatTimer (moved to Timer module/settings under its own section, still has its standlone windows)
+		- 2 new buttons added to the hb timer's window
+			- Sync Drift -> this button is for checking for heartbeat drift
+			- Reset Drift -> this button resets drift back to 0
+			- If you don't know what either of these does don't use them, it's for calculating heartbeat lag during events
+	- SkinChanger is now a standalone module in Toolbox
+	- Dialogs is now a standalone module in Toolbox. Its usage is governed under Settings > ToS under 3 distinct settings which should be self-explanatory.
+		- /openchest now has the ability to open keyed chests remotely if you are out of interaction distance and have the appropriate settings in ToS enabled
+	- LootNotifier is now under Settings > Notifications, though is not tied to any of the Notifications settings, it exists in its own subsection in there.
+	- SCTracker, ArmorSwap, DhuumCalculator, PartyReorder, PitsSoulsWindow, ProjectileIndicator, ShadowstepPredictor, Slowload, SST, and TargetDetector are bundled into a standalone SCTools module. Functionality should remain the same but settings and whatnot are found in the SCTools section of settings.
+	- PartyReorder should be working now, if not it always presents the order it thinks to use and allows you to modify it if it's wrong before reordering
+	- SCTracker is now in Third Party Integrations with Twitch and Discord connections
+	- The other stuff in DBBox was added to SCTools as well, though no fixes or modifications were made
+- Features from the official 8.36 version have been merged in with the exception of:
+	- custom agent coloring settings and their location, should still be same functionality as what we previously had, though some new stuff may have been added I didn't check
+- Icons, if present in the dat, should be readable from the dat itself in the event that images cached on disk get corrupted. This should prevent things like pcons from disappearing in the PconsWindow widget.
+- Any of the features merged in from DBBox I believe are default disabled unless previous settings had them enabled. All ToS settings are default disabled.
+- With respect to all of the above, I have deliberately separated our custom settings into GWTBExtended.json so that you can elect to use other versions of toolbox without breakage. With that said, all prior plugins mentioned above and their settings are now directly integrated into toolbox and no longer require standalone configs or for DBBox to be loaded. In fact, all plugins are *unloaded* by default upon first load of this new toolbox version. Do NOT attempt to load DBBox or SCTracker as plugins anymore, they exist in toolbox in the various sections listed above, toolbox will deliberately block the loading of DBBox.dll and SCTracker.dll.
+- Added some neat stuff under the hood for after Afterlife slop is released.
+

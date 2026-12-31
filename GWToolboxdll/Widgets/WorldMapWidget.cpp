@@ -3,6 +3,7 @@
 #include <fstream>
 #include <sstream>
 
+#include <GWCA/Constants/Constants.h>
 #include <GWCA/Constants/Maps.h>
 
 #include <GWCA/Utilities/MemoryPatcher.h>
@@ -24,7 +25,6 @@
 #include <GWCA/Managers/SkillbarMgr.h>
 #include <GWCA/Managers/UIMgr.h>
 
-#include <Widgets/CartographerWidget.h>
 #include <Modules/GwDatModule.h>
 #include <Modules/Resources.h>
 #include <Widgets/Minimap/AgentRenderer.h>
@@ -51,7 +51,6 @@
 #include <Utils/TextUtils.h>
 #include <Windows/Pathfinding/PathfindingWindow.h>
 #include <Windows/Pathfinding/PathingMapDataLoader.h>
-#include <corecrt_math_defines.h>
 
 
 
@@ -126,10 +125,10 @@ namespace {
 
     ImRect controls_window_rect = {0, 0, 0, 0};
 
-    IDirect3DTexture9** quest_icon_texture = nullptr;
-    IDirect3DTexture9** player_icon_texture = nullptr;
-    IDirect3DTexture9** portal_icon_texture = nullptr;
-    IDirect3DTexture9** zaishen_coin_texture = nullptr;
+    GwTexture quest_icon_texture = nullptr;
+    GwTexture player_icon_texture = nullptr;
+    GwTexture portal_icon_texture = nullptr;
+    GwTexture zaishen_coin_texture = nullptr;
 
     WorldMapWidget::Settings settings;
 
@@ -222,6 +221,7 @@ namespace {
 
     std::vector<WorldMapWidget::ContextMenuCallback> context_menu_callbacks;
     std::vector<WorldMapWidget::OverlayCallback> overlay_callbacks;
+    std::vector<WorldMapWidget::PanelCallback> panel_callbacks;
 
     bool ContextMenuMarkerButtons()
     {
@@ -314,7 +314,7 @@ namespace {
     bool EliteBossLocationContextMenu(void* wparam)
     {
         if (!GW::Map::GetWorldMapContext()) return false;
-        const auto boss = (EliteBossLocation*)wparam;
+        const auto boss = static_cast<const EliteBossLocation*>(wparam);
         if (!boss) return false;
         ImGui::Text("%s", BossInfo(boss).c_str());
 
@@ -540,6 +540,14 @@ namespace {
         return {world_map_proj_scale.x * (marker_world_pos.x - top_left.x) + viewport_offset.x, world_map_proj_scale.y * (marker_world_pos.y - top_left.y) + viewport_offset.y};
     }
 
+    bool WorldMapPointToViewport(const GW::GamePos& point, const ImVec2& top_left, ImVec2& out)
+    {
+        GW::Vec2f world;
+        if (!WorldMapWidget::GamePosToWorldMap(point, world)) return false;
+        out = CalculateViewportPos(world, top_left);
+        return true;
+    }
+
     GW::Vec2f GetMapMarkerPoint(GW::AreaInfo* map_info)
     {
         if (!map_info) return {};
@@ -571,8 +579,8 @@ namespace {
         if (!(me && WorldMapWidget::GamePosToWorldMap(me->pos, player_world_map_pos))) return false;
         player_rotation = me->rotation_angle;
 
-        const GW::Vec2f world_map_size_in_coords = {(float)world_map_context->h004c[5], (float)world_map_context->h004c[6]};
-        const GW::Vec2f world_map_zoomed_out_size = {world_map_context->h0030, world_map_context->h0034};
+        const GW::Vec2f world_map_size_in_coords = {(float)world_map_context->map_rect[2], (float)world_map_context->map_rect[3]};
+        const GW::Vec2f world_map_zoomed_out_size = world_map_context->view_size;
 
         world_map_scale = 1.f;
         if (world_map_context->zoom != 1.0f) {
@@ -600,7 +608,7 @@ namespace {
 
         constexpr float FULL_ROTATION_TIME = 16.0f;
         const float elapsed_seconds = static_cast<float>(TIMER_INIT()) / CLOCKS_PER_SEC;
-        quest_star_rotation_angle = 2.0f * (float)M_PI * fmod(elapsed_seconds, FULL_ROTATION_TIME) / FULL_ROTATION_TIME;
+        quest_star_rotation_angle = 2.0f * DirectX::XM_PI * fmod(elapsed_seconds, FULL_ROTATION_TIME) / FULL_ROTATION_TIME;
 
         return true;
     }
@@ -647,9 +655,9 @@ namespace {
         const float icon_size = std::lerp(16.f, 32.f, std::clamp(world_map_context->zoom, 0.f, 1.f)); // grow with zoom
         const auto half_size = icon_size / 2.f;
 
-        const auto prof_idx = static_cast<uint32_t>(skill->profession);
-        const auto prof_color = (settings.color_elite_icons_by_profession && prof_idx)
-            ? AgentRenderer::Instance().GetProfessionColor(prof_idx)
+        const auto profession = static_cast<GW::Constants::Profession>(skill->profession);
+        const auto prof_color = (settings.color_elite_icons_by_profession && profession != GW::Constants::Profession::None)
+            ? AgentRenderer::Instance().GetProfessionColor(std::to_underlying(profession))
             : 0u;
 
         bool hovered = false;
@@ -684,7 +692,7 @@ namespace {
 
         bool is_hovered = false;
         auto color = GW::QuestMgr::GetActiveQuestId() == quest->quest_id ? 0 : 0x80FFFFFF;
-        if (settings.apply_quest_colors) {
+        if (QuestModule::ApplyQuestColorOverlays()) {
             color = QuestModule::GetQuestColor(quest->quest_id);
         }
 
@@ -716,7 +724,7 @@ namespace {
             const float dy = viewport_quest_pos.y - viewport_player_pos.y;
 
             // Calculate the rotation angle in radians using atan2, pointing away from the player
-            float rotation_angle = std::atan2f(-dy, -dx);
+            float rotation_angle = std::atan2(-dy, -dx);
             rotation_angle += DirectX::XM_PI;
 
             const ImRect icon_rect = {{viewport_quest_pos.x - quest_icon_size_half, viewport_quest_pos.y - quest_icon_size_half}, {viewport_quest_pos.x + quest_icon_size_half, viewport_quest_pos.y + quest_icon_size_half}};
@@ -836,7 +844,7 @@ void WorldMapWidget::Initialize()
     memset(show_elite_capture_locations, true, sizeof(show_elite_capture_locations));
     quest_icon_texture = GwDatModule::LoadTextureFromFileId(0x1b4d5);
     player_icon_texture = GwDatModule::LoadTextureFromFileId(0x5d3b);
-    portal_icon_texture = GwDatModule::LoadTextureFromFileId(0x246c); // IDirect3DTexture9**
+    portal_icon_texture = GwDatModule::LoadTextureFromFileId(0x246c);
     zaishen_coin_texture = GwDatModule::LoadTextureFromFileId(0x55778);
 
     uintptr_t address = GW::Scanner::Find("\x8b\x45\xfc\xf7\x40\x10\x00\x00\x01\x00", "xxxxxxxxxx", 0xa);
@@ -845,7 +853,7 @@ void WorldMapWidget::Initialize()
     }
     address = GW::Scanner::Find("\x8b\xd8\x83\xc4\x10\x8b\xcb\x8b\xf3\xd1\xe9", "xxxxxxxxxxx", -0x5);
     if (address) {
-        view_all_carto_areas_patch.SetRedirect(address, GetCartographyFlagsForArea);
+        view_all_carto_areas_patch.SetRedirect(address, reinterpret_cast<void*>(GetCartographyFlagsForArea));
     }
 
     ASSERT(view_all_outposts_patch.IsValid());
@@ -866,7 +874,7 @@ namespace {
 
     // World-map mid point for `map_id` (game bounds from the cached DAT) — the single
     // anchor both conversions share.
-    bool GetMapWorldAnchor(GW::Constants::MapID map_id, GW::Vec2f& mid_out)
+    bool GetMapWorldAnchor(GW::Constants::MapID map_id, GW::Constants::InstanceType instance, GW::Vec2f& mid_out)
     {
         if ((uint32_t)map_id == 0) map_id = GW::Map::GetMapID();
 
@@ -879,38 +887,38 @@ namespace {
         }
         else {
             Pathing::Vec2f bmin, bmax;
-            if (!Pathing::GetMapGameBoundsFromDAT(PathfindingWindow::GetMapFileId(map_id), bmin, bmax)) return false;
+            if (!Pathing::GetMapGameBoundsFromDAT(PathfindingWindow::GetMapFileId(map_id, instance), bmin, bmax)) return false;
             game_min = {bmin.x, bmin.y};
             game_max = {bmax.x, bmax.y};
         }
 
         const auto area_info = GW::Map::GetMapInfo(map_id);
         ImRect map_bounds;
-        if (!area_info || !GW::Map::GetMapWorldMapBounds(area_info, &map_bounds)) return false;
+        if (!GW::Map::GetMapWorldMapBounds(area_info, &map_bounds, instance)) return false;
 
         mid_out = {
             map_bounds.Min.x - (game_min.x / gwinches_per_unit),
-            map_bounds.Min.y + (game_max.y / gwinches_per_unit) + 1.f,
+            map_bounds.Min.y + (game_max.y / gwinches_per_unit),
         };
         return true;
     }
 } // namespace
 
-bool WorldMapWidget::WorldMapToGamePos(const GW::Vec2f& world_map_pos, GW::GamePos& game_map_pos, GW::Constants::MapID map_id)
+bool WorldMapWidget::WorldMapToGamePos(const GW::Vec2f& world_map_pos, GW::GamePos& game_map_pos, GW::Constants::MapID map_id, GW::Constants::InstanceType instance)
 {
     GW::Vec2f mid;
-    if (!GetMapWorldAnchor(map_id, mid)) return false;
+    if (!GetMapWorldAnchor(map_id, instance, mid)) return false;
 
     game_map_pos.x = (world_map_pos.x - mid.x) * gwinches_per_unit;
     game_map_pos.y = (world_map_pos.y - mid.y) * gwinches_per_unit * -1.f; // Invert Y axis
     return true;
 }
 
-bool WorldMapWidget::GamePosToWorldMap(const GW::GamePos& game_map_pos, GW::Vec2f& world_map_pos, GW::Constants::MapID map_id)
+bool WorldMapWidget::GamePosToWorldMap(const GW::GamePos& game_map_pos, GW::Vec2f& world_map_pos, GW::Constants::MapID map_id, GW::Constants::InstanceType instance)
 {
     if (game_map_pos.x == INFINITY || game_map_pos.y == INFINITY) return false;
     GW::Vec2f mid;
-    if (!GetMapWorldAnchor(map_id, mid)) return false;
+    if (!GetMapWorldAnchor(map_id, instance, mid)) return false;
 
     world_map_pos.x = (game_map_pos.x / gwinches_per_unit) + mid.x;
     world_map_pos.y = ((game_map_pos.y * -1.f) / gwinches_per_unit) + mid.y; // Inverted Y axis
@@ -941,10 +949,12 @@ bool& WorldMapWidget::ShowLinesOnWorldMap()
 
 void WorldMapWidget::AddContextMenuCallback(ContextMenuCallback cb) { context_menu_callbacks.push_back(cb); }
 void WorldMapWidget::RemoveContextMenuCallback(ContextMenuCallback cb) { std::erase(context_menu_callbacks, cb); }
+void WorldMapWidget::AddPanelCallback(PanelCallback cb) { panel_callbacks.push_back(cb); }
+void WorldMapWidget::RemovePanelCallback(PanelCallback cb) { std::erase(panel_callbacks, cb); }
 GW::Vec2f WorldMapWidget::GetContextMenuWorldMapPos() { return world_map_click_pos; }
 
-void WorldMapWidget::AddOverlayCallback(OverlayCallback cb) { overlay_callbacks.push_back(cb); }
-void WorldMapWidget::RemoveOverlayCallback(OverlayCallback cb) { std::erase(overlay_callbacks, cb); }
+void WorldMapWidget::AddOverlayCallback(OverlayCallback cb) { MapOverlay::Add(overlay_callbacks, cb); }
+void WorldMapWidget::RemoveOverlayCallback(OverlayCallback cb) { MapOverlay::Remove(overlay_callbacks, cb); }
 
 bool WorldMapWidget::WorldMapToScreen(const GW::Vec2f& world_map_pos, ImVec2& out)
 {
@@ -1061,16 +1071,8 @@ void WorldMapWidget::Draw(IDirect3DDevice9*)
     mouse_offset.y *= -1;
     if (ImGui::Begin(Name(), &visible, GetWinFlags() | ImGuiWindowFlags_AlwaysAutoResize)) {
         window = ImGui::GetCurrentWindowRead();
-        bool carto_enabled = CartographerWidget::GetEnabled();
-        if (ImGui::Checkbox("Cartographer", &carto_enabled)) {
-            GW::GameThread::Enqueue([carto_enabled] {
-                CartographerWidget::SetEnabled(carto_enabled);
-            });
-        }
-        if (carto_enabled) {
-            ImGui::Indent();
-            CartographerWidget::DrawWorldMapOptions();
-            ImGui::Unindent();
+        for (const auto& cb : panel_callbacks) {
+            cb();
         }
         if (ImGui::Checkbox("Show all areas", &settings.showing_all_outposts)) {
             GW::GameThread::Enqueue([] {
@@ -1098,27 +1100,6 @@ void WorldMapWidget::Draw(IDirect3DDevice9*)
             }
         }
         ImGui::Checkbox("Show toolbox minimap lines", &settings.show_lines_on_world_map);
-        if (ImGui::Checkbox("Show quest markers for all quests", &settings.showing_all_quests)) {
-            QuestModule::FetchMissingQuestInfo();
-        }
-        ImGui::Checkbox("Apply quest marker color overlays", &settings.apply_quest_colors);
-        if (settings.apply_quest_colors) {
-            ImGui::Indent();
-            auto color = &QuestModule::GetQuestColor((GW::Constants::QuestID)0xfff);
-            ImGui::ColorButtonPicker("Other Quests", color, ImGuiColorEditFlags_NoLabel);
-            if (ImGui::IsItemHovered()) {
-                ImGui::SetTooltip("Color overlay for quests that aren't active.");
-            }
-            if (GW::QuestMgr::GetActiveQuestId() != GW::Constants::QuestID::None) {
-                ImGui::SameLine();
-                color = &QuestModule::GetQuestColor(GW::QuestMgr::GetActiveQuestId());
-                ImGui::ColorButtonPicker("Active Quest", color, ImGuiColorEditFlags_NoLabel);
-                if (ImGui::IsItemHovered()) {
-                    ImGui::SetTooltip("Color overlay for the active quest.");
-                }
-            }
-            ImGui::Unindent();
-        }
     }
     ImGui::Checkbox("Show elite capture locations", &settings.show_any_elite_capture_locations);
     if (settings.show_any_elite_capture_locations) {
@@ -1192,7 +1173,7 @@ void WorldMapWidget::Draw(IDirect3DDevice9*)
     }
 
     hovered_quest_id = GW::Constants::QuestID::None;
-    if (settings.showing_all_quests) {
+    if (QuestModule::ShowAllQuestMarkers()) {
         if (const auto quest_log = GW::QuestMgr::GetQuestLog()) {
             for (auto& quest : *quest_log) {
                 if (DrawQuestMarkerOnWorldMap(&quest)) {
@@ -1269,7 +1250,11 @@ void WorldMapWidget::Draw(IDirect3DDevice9*)
             // Skip segments whose screen-space bounding box doesn't intersect the visible area.
             if (std::max(p1.x, p2.x) < clip_min.x || std::min(p1.x, p2.x) > clip_max.x || std::max(p1.y, p2.y) < clip_min.y || std::min(p1.y, p2.y) > clip_max.y) continue;
 
-            draw_list->AddLine(p1, p2, line->color);
+            const GW::Vec2f mid_world{(line_start.x + line_end.x) * 0.5f, (line_start.y + line_end.y) * 0.5f};
+            GW::GamePos mid_game;
+            if (!WorldMapToGamePos(mid_world, mid_game, map_id)) continue;
+            const auto to_screen = [&top_left = world_map_context->top_left](const GW::GamePos& point, ImVec2& out) { return WorldMapPointToViewport(point, top_left, out); };
+            draw_list->AddLine(p1, p2, line->color, std::max(1.f, ShapeGeometry::ToPixels(line->width, MapOverlay::PixelsPerGwinch(mid_game, to_screen))));
         }
 
         if (GameWorldRenderer::GetNavmeshWorldMapMapId() == map_id) {
@@ -1278,7 +1263,10 @@ void WorldMapWidget::Draw(IDirect3DDevice9*)
                 if (!GamePosToWorldMap(e.b, line_end)) continue;
                 const auto p1 = CalculateViewportPos(line_start, world_map_context->top_left);
                 const auto p2 = CalculateViewportPos(line_end, world_map_context->top_left);
-                draw_list->AddLine(p1, p2, e.color);
+                const GW::GamePos mid_game{(e.a.x + e.b.x) * 0.5f, (e.a.y + e.b.y) * 0.5f, 0};
+                const auto to_screen = [&top_left = world_map_context->top_left](const GW::GamePos& point, ImVec2& out) { return WorldMapPointToViewport(point, top_left, out); };
+                const auto thickness = std::max(1.f, ShapeGeometry::ToPixels(GameWorldRenderer::GetNavmeshWorldMapLineWidth(), MapOverlay::PixelsPerGwinch(mid_game, to_screen)));
+                draw_list->AddLine(p1, p2, e.color, thickness);
             }
         }
     }
@@ -1293,9 +1281,7 @@ void WorldMapWidget::Draw(IDirect3DDevice9*)
         const auto rect = draw_list->GetClipRectMax();
         draw_list->AddText({16.f, rect.y - 48.f}, ImGui::GetColorU32(ImGuiCol_Text), "Calculating path...");
     }
-    for (const auto cb : overlay_callbacks) {
-        cb(draw_list);
-    }
+    MapOverlay::Draw(overlay_callbacks, {draw_list, &WorldMapToScreen, GetPxPerWorldMapUnit()});
     drawn = true;
 }
 

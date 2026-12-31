@@ -1,14 +1,19 @@
 // No stdafx: this file is also compiled into plugin DLLs (see cmake/gwtoolboxdll_plugins.cmake).
 #include <Utils/SettingsDoc.h>
 
-#include <fstream>
-#include <iterator>
 #include <string>
 #include <vector>
 
 #include <Utils/FilePersistence.h>
 
 namespace {
+    // Glaze's fast skip can include indentation in raw booleans, making a reload look like an edit.
+    struct DocumentOptions : SizeOptimisedJson {
+        bool validate_skipped = true;
+        bool validate_trailing_whitespace = true;
+    };
+    constexpr DocumentOptions document_opts{lenient_json_opts};
+
     // Canonical section key, also its <section>.json filename stem, so forbidden chars are stripped.
     std::string SanitiseSection(const std::string_view section)
     {
@@ -34,36 +39,29 @@ namespace {
 bool SettingsDoc::LoadFile(const std::filesystem::path& path)
 {
     std::string buffer;
-    auto file_exists = false;
     {
         const FilePersistence::ScopedConfigLock config_lock;
         if (!config_lock.Acquired()) return false;
         std::error_code ec;
-        file_exists = std::filesystem::exists(path, ec);
+        if (std::filesystem::exists(path, ec) && !FilePersistence::ReadFileBytes(path, buffer)) return false;
         if (ec) return false;
-        if (file_exists) {
-            std::ifstream file(path, std::ios::binary);
-            if (!file) return false;
-            buffer.assign(std::istreambuf_iterator(file), {});
-            if (file.bad()) return false;
-        }
     }
 
     decltype(sections) staged;
-    if (file_exists && !buffer.empty() && glz::read<lenient_opts>(staged, buffer)) return false;
+    if (!buffer.empty() && glz::read<document_opts>(staged, buffer)) return false;
     sections = std::move(staged);
     location_on_disk = path;
     return true;
 }
 
-bool SettingsDoc::SaveFile(const std::filesystem::path& path) const
+bool SettingsDoc::SaveFile(const std::filesystem::path& path, const bool known_changed) const
 {
     std::string buffer;
-    if (glz::write<glz::opts{.prettify = true}>(sections, buffer)) return false;
+    if (glz::write<pretty_json_opts>(sections, buffer)) return false;
     const FilePersistence::ScopedConfigLock config_lock;
     if (!config_lock.Acquired()) return false;
     std::string error;
-    return FilePersistence::AtomicWrite(path, buffer, error);
+    return known_changed ? FilePersistence::AtomicWrite(path, buffer, error) : FilePersistence::WriteIfChanged(path, buffer, error);
 }
 
 bool SettingsDoc::LoadFolder(const std::filesystem::path& folder)
@@ -84,10 +82,8 @@ bool SettingsDoc::LoadFolder(const std::filesystem::path& folder)
                     continue;
                 }
                 if (entry.path().extension() != L".json") continue;
-                std::ifstream file(entry.path(), std::ios::binary);
-                if (!file) return false;
-                auto buffer = std::string(std::istreambuf_iterator(file), {});
-                if (file.bad()) return false;
+                std::string buffer;
+                if (!FilePersistence::ReadFileBytes(entry.path(), buffer)) return false;
                 const auto stem = entry.path().stem().u8string();
                 files.emplace_back(std::string(stem.begin(), stem.end()), std::move(buffer));
             }
@@ -98,7 +94,7 @@ bool SettingsDoc::LoadFolder(const std::filesystem::path& folder)
     decltype(sections) staged;
     for (auto& [stem, buffer] : files) {
         Section section;
-        if (!buffer.empty() && glz::read<lenient_opts>(section, buffer)) return false;
+        if (!buffer.empty() && glz::read<document_opts>(section, buffer)) return false;
         staged.insert_or_assign(std::move(stem), std::move(section));
     }
     sections = std::move(staged);
@@ -112,7 +108,7 @@ bool SettingsDoc::SaveFolder(const std::filesystem::path& folder) const
     files.reserve(sections.size());
     for (const auto& [name, section] : sections) {
         std::string buffer;
-        if (glz::write<glz::opts{.prettify = true}>(section, buffer)) return false;
+        if (glz::write<pretty_json_opts>(section, buffer)) return false;
         files.emplace_back(folder / SectionFilename(name), std::move(buffer));
     }
 
@@ -124,9 +120,23 @@ bool SettingsDoc::SaveFolder(const std::filesystem::path& folder) const
     bool ok = true;
     for (const auto& [path, buffer] : files) {
         std::string error;
-        ok = FilePersistence::AtomicWrite(path, buffer, error) && ok;
+        ok = FilePersistence::WriteIfChanged(path, buffer, error) && ok;
     }
     return ok;
+}
+
+bool SettingsDoc::GetStruct(const std::string_view section, Section& out) const
+{
+    const auto* values = FindSection(section);
+    if (!values) return false;
+    out = *values;
+    return true;
+}
+
+void SettingsDoc::SetStruct(const std::string_view section, const Section& values)
+{
+    auto& target = GetOrCreateSection(section);
+    for (const auto& [key, raw] : values) target.insert_or_assign(key, raw);
 }
 
 bool SettingsDoc::Has(const std::string_view section, const std::string_view key) const

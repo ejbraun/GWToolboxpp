@@ -10,13 +10,16 @@
 #include <GWCA/Utilities/Hooker.h>
 #include <GWCA/Utilities/Scanner.h>
 
+#include <Color.h>
+#include <D3DContainers.h>
+#include <ImGuiAddons.h>
 #include <GWToolbox.h>
 #include <Timer.h>
 #include <Utils/GameWorldCompositor.h>
 
 // The shared world shaders live with the original in-game renderer; both consumers use them.
-#include "Widgets/Minimap/Shaders/game_world_renderer_vs.h"
-#include "Widgets/Minimap/Shaders/game_world_renderer_dotted_ps.h"
+#include <CompiledShaders/game_world_renderer_vs.h>
+#include <CompiledShaders/game_world_renderer_dotted_ps.h>
 
 namespace {
     enum FrCacheEntryType : uint32_t {
@@ -43,12 +46,14 @@ namespace {
     FrCacheRenderFn FrCacheRenderAll_Func = nullptr;
     FrCacheRenderFn FrCacheRenderAll_Ret = nullptr;
     FrameRenderContext* frame_render_context = nullptr;
-    bool compositor_scanned = false;
     bool compositor_failed = false;
     bool compositor_hooked = false;
-    bool drawn_this_frame = false; // guard: draw only in the first world pass per frame
+    bool drawn_this_frame = false;
+    bool has_drawn = false;
+    bool resources_failed = false;
+    GraphicsLog graphics_log{"World compositor"};
 #ifdef _DEBUG
-    int dump_calls_remaining = 0; // harness `frcache` diagnostics: log buffer layout for the next N calls
+    int dump_calls_remaining = 0;
 #endif
 
     // Registered overlay draws, invoked in registration order between world and HUD.
@@ -63,7 +68,10 @@ namespace {
 
     void RunCallbacks(IDirect3DDevice9* device)
     {
-        const bool profiling = GWToolbox::IsProfilingEnabled(); // [perf-diag] gate on the profiling toggle
+        if (!has_drawn) graphics_log.Add("Drawing in the world.");
+        has_drawn = true;
+        const bool profiling = GWToolbox::IsProfilingEnabled();
+        const D3DStateGuard state_guard(device);
         for (auto& entry : callbacks) {
             if (!entry.second) continue;
             if (profiling) {
@@ -76,11 +84,6 @@ namespace {
                 entry.second(device);
             }
         }
-    }
-
-    bool ScanCompositor()
-    {
-
     }
 
     void __cdecl OnFrCacheRenderAll(uint32_t param_1, uint32_t param_2)
@@ -170,38 +173,59 @@ namespace {
 
         GW::Hook::LeaveHook();
     }
-    bool hook_attempted = false;
-    bool EnsureHook()
+    bool scan_attempted = false;
+    bool Scan()
     {
-        if (hook_attempted)
+        if (scan_attempted)
             return FrCacheRenderAll_Func != 0;
-        hook_attempted = true;
+        scan_attempted = true;
 
         // FrCache_RenderAll asserts "frame" in FrCache.cpp at line 0x9e.
         auto address = GW::Scanner::ToFunctionStart(GW::Scanner::FindUseOfString("FrCache: ignored invalid client viewport rect (%0.6f,%0.6f,%0.6f,%0.6f)"), 0xfff);
         if (address)
             FrCacheRenderAll_Func = (FrCacheRenderFn)address;
+        else
+            graphics_log.Add("Failed: the game's frame renderer was not found.");
         address = address ? GW::Scanner::FindInRange("\xa1????\x83", "x????x", 1, address, address + 0x10) : 0;
-        if (address && GW::Scanner::IsValidPtr(*(uintptr_t*)address))
-            frame_render_context = reinterpret_cast<FrameRenderContext*>((*(uintptr_t*)address) - offsetof(FrameRenderContext, render_buffer.m_size));
+        if (address && GW::Scanner::IsValidPtr(*(uintptr_t*)address)) {
+            const FrameRenderContext probe{};
+            const auto size_offset = reinterpret_cast<uintptr_t>(&probe.render_buffer.m_size) - reinterpret_cast<uintptr_t>(&probe);
+            frame_render_context = reinterpret_cast<FrameRenderContext*>((*(uintptr_t*)address) - size_offset);
+        }
+        else if (FrCacheRenderAll_Func)
+            graphics_log.Add("Failed: the game's render list was not found.");
 
         if (!frame_render_context)
             FrCacheRenderAll_Func = 0;
+        return FrCacheRenderAll_Func != 0;
+    }
 
-        if (!FrCacheRenderAll_Func)
+    bool EnsureHook()
+    {
+        if (compositor_hooked) return true;
+        if (compositor_failed) return false;
+        if (!Scan()) {
+            compositor_failed = true;
             return false;
+        }
         if (GW::Hook::CreateHook(reinterpret_cast<void**>(&FrCacheRenderAll_Func), OnFrCacheRenderAll, reinterpret_cast<void**>(&FrCacheRenderAll_Ret)) != 0) {
+            graphics_log.Add("Failed: could not hook the game's frame renderer.");
             FrCacheRenderAll_Func = 0;
+            compositor_failed = true;
             return false;
         }
         GW::Hook::EnableHooks(FrCacheRenderAll_Func);
+        compositor_hooked = true;
+        if (const auto device = GW::Render::GetDevice()) graphics_log.AddDeviceSummary(device, "Hook installed");
         return true;
     }
 
     void RemoveHook()
     {
-        if (FrCacheRenderAll_Func) {
+        if (compositor_hooked && FrCacheRenderAll_Func) {
             GW::Hook::RemoveHook(FrCacheRenderAll_Func);
+            compositor_hooked = false;
+            has_drawn = false;
         }
     }
 
@@ -211,15 +235,10 @@ namespace {
             {0, 0, D3DDECLTYPE_FLOAT3, D3DDECLMETHOD_DEFAULT, D3DDECLUSAGE_POSITION, 0},
             {0, 12, D3DDECLTYPE_D3DCOLOR, D3DDECLMETHOD_DEFAULT, D3DDECLUSAGE_COLOR, 0},
             D3DDECL_END()};
-        if (device->CreateVertexDeclaration(decl, &vertex_declaration) != D3D_OK) {
-            return false;
-        }
-        if (device->CreateVertexShader(reinterpret_cast<const DWORD*>(&game_world_renderer_vs), &vshader) != D3D_OK) {
-            return false;
-        }
-        if (device->CreatePixelShader(reinterpret_cast<const DWORD*>(&game_world_renderer_dotted_ps), &pshader) != D3D_OK) {
-            return false;
-        }
+        resources_failed = (!vertex_declaration && !graphics_log.Check(device->CreateVertexDeclaration(decl, &vertex_declaration), "the vertex layout")) ||
+                           (!vshader && !graphics_log.Check(device->CreateVertexShader(reinterpret_cast<const DWORD*>(&game_world_renderer_vs), &vshader), "the vertex shader")) ||
+                           (!pshader && !graphics_log.Check(device->CreatePixelShader(reinterpret_cast<const DWORD*>(&game_world_renderer_dotted_ps), &pshader), "the pixel shader"));
+        if (resources_failed) return false;
         need_configure_pipeline = false;
         return true;
     }
@@ -304,6 +323,29 @@ bool GameWorldCompositor::HasFailed()
     return compositor_failed;
 }
 
+GraphicsLog& GameWorldCompositor::GetLog()
+{
+    return graphics_log;
+}
+
+void GameWorldCompositor::DrawStatus()
+{
+    const auto red = ImGui::ColorConvertU32ToFloat4(Colors::Red());
+    if (compositor_failed)
+        ImGui::TextColored(red, "In-world compositor failed to install.");
+    else if (resources_failed)
+        ImGui::TextColored(red, "In-world compositor can't draw: the graphics device refused its shaders.");
+    else if (!compositor_hooked)
+        ImGui::TextDisabled("In-world compositor: not installed yet.");
+    else if (!has_drawn)
+        ImGui::TextDisabled("In-world compositor: installed, waiting for the game to draw the world.");
+    else if (graphics_log.HasErrors())
+        ImGui::TextColored(red, "In-world compositor is running, but something could not be created. See the log.");
+    else
+        ImGui::TextColored(ImGui::ColorConvertU32ToFloat4(Colors::Green()), "In-world compositor active.");
+    graphics_log.Draw("Compositor log");
+}
+
 void GameWorldCompositor::BeginFrame()
 {
     // Install the hook lazily once something wants to draw; retried each frame until it succeeds or fails.
@@ -340,6 +382,8 @@ void GameWorldCompositor::SetWorldRenderStates(IDirect3DDevice9* device, const b
     device->SetRenderState(D3DRS_DESTBLEND, D3DBLEND_INVSRCALPHA);
     device->SetRenderState(D3DRS_MULTISAMPLEANTIALIAS, TRUE);
     device->SetRenderState(D3DRS_ANTIALIASEDLINEENABLE, TRUE); // MULTISAMPLEANTIALIAS doesn't smooth native D3DPT_LINELIST/LINESTRIP draws (navmesh, in-world path lines)
+    device->SetRenderState(D3DRS_DEPTHBIAS, 0);
+    device->SetRenderState(D3DRS_SLOPESCALEDEPTHBIAS, 0);
 
     if (occlude) {
         // Depth-test against the scene so geometry occludes the overlay; never write depth (must not disturb GW's values).
@@ -365,6 +409,12 @@ void GameWorldCompositor::SetDistanceFog(IDirect3DDevice9* device, const float m
     device->SetPixelShaderConstantF(1, max_dist_constant, 1);
     const float fog_starts_at_constant[4] = {max_distance - max_distance * fog_factor, 0.0f, 0.0f, 0.0f};
     device->SetPixelShaderConstantF(2, fog_starts_at_constant, 1);
+    const float eye_constant[4] = {cam ? cam->position.x : 0.f, cam ? cam->position.y : 0.f, cam ? cam->position.z : 0.f, 0.f};
+    device->SetPixelShaderConstantF(3, eye_constant, 1);
+    constexpr float min_line_off[4] = {};
+    device->SetPixelShaderConstantF(4, min_line_off, 1);
+    constexpr float dotted_off[4] = {};
+    device->SetPixelShaderConstantF(5, dotted_off, 1);
 }
 
 bool GameWorldCompositor::SetupPipeline(IDirect3DDevice9* device, const bool occlude, const float max_distance, const float fog_factor)

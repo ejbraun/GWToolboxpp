@@ -44,10 +44,11 @@ namespace {
         uint8_t requirement_value = 0;
     };
     clock_t last_drops_written = 0;
-    clock_t csv_retry_timer = 0;
+    std::atomic<uint64_t> csv_retry_at = 0;
     std::mutex csv_mutex;
     std::vector<std::wstring> csv_lines;
-    std::atomic_bool csv_write_pending = false;
+    bool csv_write_pending = false;
+    ItemDrops::CsvStats csv_stats;
 
 
     using ItemModelID = decltype(GW::Item::model_id);
@@ -57,6 +58,57 @@ namespace {
     std::vector<ItemDrops::PendingDrop*> drop_history;
     std::vector<ItemDrops::PendingDrop*> pending_write_to_csv;
     std::vector<std::string> pending_full_exports;
+
+    // Rolling in-memory window: drop_history is trimmed to this many most-recent entries once they've
+    // been handed off to the CSV writer, so a long session can't grow it forever. The full session is
+    // still on disk (session_csv_path) and in the tallies below.
+    constexpr size_t kMaxRetainedDrops = 2000;
+    constexpr size_t kTrimBatch = 200; // amortize the front-erase instead of doing it every single drop
+
+    // Whole-session running totals and row numbers stay correct after drop_history is trimmed. Everything
+    // but item name is keyed by its native game identifier (MapID/Rarity/ItemType/WeaponKey), not a
+    // formatted string, so tallying is a plain enum lookup with no EncString decode dependency.
+    uint64_t session_drop_count = 0;
+    int64_t session_total_gold_value = 0;
+    std::unordered_map<std::string, ItemDrops::DropTally> tally_by_item_name;
+    std::unordered_map<GW::Constants::MapID, ItemDrops::DropTally> tally_by_map;
+    std::unordered_map<GW::Constants::Rarity, ItemDrops::DropTally> tally_by_rarity;
+    std::unordered_map<GW::Constants::ItemType, ItemDrops::DropTally> tally_by_type;
+    std::unordered_map<ItemDrops::WeaponKey, ItemDrops::DropTally, ItemDrops::WeaponKeyHash> tally_by_weapon;
+
+    std::filesystem::path session_csv_path;
+
+    void BumpTally(ItemDrops::DropTally& tally, const ItemDrops::PendingDrop* drop, int64_t gold)
+    {
+        tally.csv_rows.push_back(static_cast<size_t>(session_drop_count - 1));
+        ++tally.count;
+        tally.quantity += drop->quantity;
+        tally.gold_value += gold;
+        if (drop->min_damage > 0 && drop->min_damage < tally.min_damage) {
+            tally.min_damage = drop->min_damage;
+        }
+        if (drop->max_damage > tally.max_damage) {
+            tally.max_damage = drop->max_damage;
+        }
+        if (drop->requirement_attribute != GW::Constants::AttributeByte::None) {
+            tally.requirements.insert(std::to_string(drop->requirement_value) + " " + GW::Items::GetAttributeName(drop->requirement_attribute));
+        }
+    }
+
+    // Only called once WritePendingDropsToFile has confirmed every pending drop's name has finished
+    // decoding (see its all_decoded check) — GetItemName()->string() below is never mid-decode here.
+    void TallyDrop(ItemDrops::PendingDrop* drop)
+    {
+        ++session_drop_count;
+        const int64_t gold = drop->type == GW::Constants::ItemType::Gold_Coin ? drop->value : drop->value * drop->quantity;
+        session_total_gold_value += gold;
+
+        BumpTally(tally_by_item_name[drop->GetItemName()->string()], drop, gold);
+        BumpTally(tally_by_map[drop->map_id], drop, gold);
+        BumpTally(tally_by_rarity[drop->rarity], drop, gold);
+        BumpTally(tally_by_type[drop->type], drop, gold);
+        BumpTally(tally_by_weapon[ItemDrops::WeaponKey{drop->type, drop->damage_type}], drop, gold);
+    }
 
     ItemDrops::Settings settings;
     std::map<ItemModelID, std::string> dont_hide_for_player{};
@@ -100,7 +152,7 @@ namespace {
     GW::Item* GetItemFromPacket(const GW::Packet::StoC::AgentAdd& packet)
     {
         // filter non-item-agents
-        if (packet.type != 4 || packet.unk3 != 0) {
+        if (packet.type != 4 || packet.flags != 0) {
             return nullptr;
         }
         return GW::Items::GetItemById(packet.agent_type);
@@ -215,13 +267,16 @@ namespace {
         MAP_ENTRY(ObsidianEdge),
     };
 
-    std::filesystem::path GetItemDropCSVFilename() {
+    // The active session's CSV path, fixed the first time a drop is written and named by that moment
+    // (not by calendar day) so each tracking session gets its own file and the "session" the tallies
+    // above describe has an unambiguous on-disk counterpart. Reset by ClearDropHistory() under csv_mutex.
+    std::filesystem::path NewItemDropCSVFilename() {
         const auto now = std::chrono::system_clock::now();
         const auto time = std::chrono::system_clock::to_time_t(now);
         std::tm tm = TextUtils::Time::SafeLocaltime(time);
 
         wchar_t date_buffer[32];
-        std::wcsftime(date_buffer, sizeof(date_buffer) / sizeof(wchar_t), L"%Y-%m-%d", &tm);
+        std::wcsftime(date_buffer, sizeof(date_buffer) / sizeof(wchar_t), L"%Y-%m-%d_%H-%M-%S", &tm);
         std::wstring drops_basename = std::wstring(date_buffer) + L"_drops.csv";
 
         return Resources::GetPath("item_drops", drops_basename);
@@ -305,57 +360,77 @@ namespace {
     {
         pending_write_to_csv.push_back(item);
     }
+    bool WriteCsvBatch(const std::filesystem::path& path, const bool first, const std::vector<std::wstring>& lines)
+    {
+        std::error_code ec;
+        if (first) std::filesystem::create_directories(path.parent_path(), ec);
+        const auto previous_size = first ? 0 : std::filesystem::file_size(path, ec);
+        if (ec) {
+            Log::WarningW(L"Item drops: cannot access %s", path.c_str());
+            return false;
+        }
+        // Two clients can start a session in the same second. Retry with a fresh name on collision.
+        std::wofstream file(path, first ? std::ios::noreplace : std::ios::app);
+        if (!file) {
+            Log::WarningW(L"std::wofstream for %s failed", path.c_str());
+            return false;
+        }
+        if (first) file << ItemDrops::PendingDrop::GetCSVHeader() << L"\n";
+        for (const auto& line : lines) file << line << L"\n";
+        file.flush();
+        file.close();
+        if (file) return true;
+
+        // A failed flush may have already appended a prefix of the batch.
+        std::filesystem::resize_file(path, previous_size, ec);
+        Log::WarningW(L"Item drops: failed to finish writing %s", path.c_str());
+        if (ec) Log::WarningW(L"Item drops: could not roll back the incomplete batch in %s", path.c_str());
+        return false;
+    }
+
     void FlushCsvLinesOnWorker()
     {
         for (;;) {
-            auto lines = std::make_shared<std::vector<std::wstring>>();
+            std::vector<std::wstring> lines;
+            std::filesystem::path drops_filename;
+            uint64_t session;
             {
                 std::scoped_lock lock(csv_mutex);
-                lines->swap(csv_lines);
-                if (lines->empty()) {
+                if (csv_lines.empty()) {
                     csv_write_pending = false;
                     return;
                 }
+                lines.swap(csv_lines);
+                session = csv_stats.session;
+                drops_filename = session_csv_path;
             }
-            const auto drops_filename = GetItemDropCSVFilename();
-            std::error_code ec;
-            std::filesystem::create_directories(drops_filename.parent_path(), ec);
-            const bool file_exists = std::filesystem::exists(drops_filename, ec);
-            std::wofstream my_file;
-            if (!ec) {
-                my_file.exceptions(std::ios::goodbit);
-                my_file.open(drops_filename.c_str(), std::ios::app);
-            }
-            if (ec) {
-                Log::WarningW(L"std::filesystem::exists for %s failed", drops_filename.wstring().c_str());
-            }
-            else if (!my_file.is_open() || my_file.fail()) {
-                Log::WarningW(L"std::wofstream for %s failed", drops_filename.wstring().c_str());
-            }
-            else {
-                if (!file_exists) {
-                    my_file << ItemDrops::PendingDrop::GetCSVHeader() << L"\n";
-                }
-                for (const auto& line : *lines) {
-                    my_file << line << L"\n";
-                }
-                my_file.flush();
-                my_file.close();
+            const auto first = drops_filename.empty();
+            if (first) drops_filename = NewItemDropCSVFilename();
+            const auto written = WriteCsvBatch(drops_filename, first, lines);
+            std::scoped_lock lock(csv_mutex);
+            // Clear can start another session while this batch is on disk.
+            if (session != csv_stats.session) continue;
+            if (written) {
+                if (first) session_csv_path = std::move(drops_filename);
+                csv_stats.committed_rows += lines.size();
                 continue;
             }
-            std::scoped_lock lock(csv_mutex);
-            csv_lines.insert(csv_lines.begin(), std::make_move_iterator(lines->begin()), std::make_move_iterator(lines->end()));
-            csv_retry_timer = TIMER_INIT();
+            ++csv_stats.write_failures;
+            csv_lines.insert(csv_lines.begin(), std::make_move_iterator(lines.begin()), std::make_move_iterator(lines.end()));
+            csv_retry_at = GetTickCount64() + 5000;
             csv_write_pending = false;
             return;
         }
     }
     void FlushCsvLines()
     {
-        if (TIMER_DIFF(csv_retry_timer) < 5000)
-            return;
-        if (csv_write_pending.exchange(true))
-            return;
+        {
+            std::scoped_lock lock(csv_mutex);
+            if (csv_lines.empty() || csv_write_pending || GetTickCount64() < csv_retry_at) return;
+            csv_retry_at = 0;
+            csv_write_pending = true;
+            ++csv_stats.write_jobs;
+        }
         Resources::EnqueueWorkerTask(FlushCsvLinesOnWorker);
     }
     void WritePendingDropsToFile(bool force = false) {
@@ -380,10 +455,19 @@ namespace {
             csv_lines.reserve(csv_lines.size() + pending_write_to_csv.size());
             for (const auto& pending : pending_write_to_csv) {
                 csv_lines.push_back(pending->toCSV());
+                TallyDrop(pending); // names are confirmed decoded here; safe to fold into the running totals
             }
         }
         pending_write_to_csv.clear();
         FlushCsvLines();
+
+        // Now that everything up to here is at least queued for disk, cap the in-memory window: the
+        // full history (tallies + on-disk CSV) is still available via GetTally()/GetSessionCsvPath().
+        if (drop_history.size() > kMaxRetainedDrops + kTrimBatch) {
+            const auto trim_end = drop_history.begin() + kTrimBatch;
+            for (auto it = drop_history.begin(); it != trim_end; ++it) delete *it;
+            drop_history.erase(drop_history.begin(), trim_end);
+        }
     }
 
     std::map<uint32_t, bool> already_seen_items;
@@ -503,26 +587,30 @@ void ItemDrops::Initialize()
 }
 
 void ItemDrops::Update(float) {
-    WritePendingDropsToFile();
-    FlushCsvLines();
+    WritePendingDropsToFile(!pending_full_exports.empty());
+    if (const auto retry = csv_retry_at.load(); retry && GetTickCount64() >= retry)
+        FlushCsvLines();
     if (pending_full_exports.empty()) {
         return;
     }
-    for (auto pending : drop_history) {
-        auto item_name = GetItemName(pending->item_name_enc);
-        if (!item_name || item_name->IsDecoding()) {
-            return;
-        }
+    if (!pending_write_to_csv.empty()) return;
+    if (!session_drop_count) {
+        Log::Warning("Item drops: no session drops to export");
+        pending_full_exports.clear();
+        return;
     }
-
-    auto rows = std::make_shared<std::wstring>();
-    for (auto pending : drop_history) {
-        *rows += pending->toCSV();
-        *rows += L"\n";
-    }
+    // Full-session export reads the already-durable session CSV, not drop_history (which is only a
+    // recent rolling window) — this is the only way to get the whole session once trimming kicks in.
+    const auto source_path = GetSessionCsvPath();
+    if (source_path.empty()) return;
     for (const auto& pending_export : pending_full_exports) {
         const auto filename = Resources::GetPath(pending_export);
-        Resources::EnqueueWorkerTask([filename, rows] {
+        Resources::EnqueueWorkerTask([filename, source_path] {
+            std::wifstream src(source_path);
+            if (!src.is_open()) {
+                Log::WarningW(L"Item drops: no session CSV yet at %s to export", source_path.wstring().c_str());
+                return;
+            }
             std::error_code ec;
             const bool file_exists = std::filesystem::exists(filename, ec);
             std::wofstream my_file(filename, std::ios::app);
@@ -530,10 +618,14 @@ void ItemDrops::Update(float) {
                 Log::WarningW(L"std::wofstream for %s failed", filename.wstring().c_str());
                 return;
             }
+            std::wstring line;
+            std::getline(src, line); // source's own header; only carry it into a brand-new destination
             if (!file_exists) {
-                my_file << ItemDrops::PendingDrop::GetCSVHeader() << L"\n";
+                my_file << line << L"\n";
             }
-            my_file << *rows;
+            while (std::getline(src, line)) {
+                my_file << line << L"\n";
+            }
             my_file.flush();
             my_file.close();
         });
@@ -800,15 +892,64 @@ void ItemDrops::DrawSettingsInternal()
 
 int ItemDrops::GetTotalGoldValue()
 {
-    int value = 0;
-    for (auto drop : drop_history) {
-        if (drop->type == GW::Constants::ItemType::Gold_Coin) {
-            value += drop->value;
-        }else {
-            value += drop->value * drop->quantity;
-        }
+    return static_cast<int>(session_total_gold_value);
+}
+
+uint64_t ItemDrops::GetSessionDropCount() const
+{
+    return session_drop_count;
+}
+
+const std::unordered_map<std::string, ItemDrops::DropTally>& ItemDrops::GetTallyByItemName() const { return tally_by_item_name; }
+const std::unordered_map<GW::Constants::MapID, ItemDrops::DropTally>& ItemDrops::GetTallyByMap() const { return tally_by_map; }
+const std::unordered_map<GW::Constants::Rarity, ItemDrops::DropTally>& ItemDrops::GetTallyByRarity() const { return tally_by_rarity; }
+const std::unordered_map<GW::Constants::ItemType, ItemDrops::DropTally>& ItemDrops::GetTallyByType() const { return tally_by_type; }
+const std::unordered_map<ItemDrops::WeaponKey, ItemDrops::DropTally, ItemDrops::WeaponKeyHash>& ItemDrops::GetTallyByWeapon() const { return tally_by_weapon; }
+
+bool ItemDrops::IsWeaponType(GW::Constants::ItemType type)
+{
+    using GW::Constants::ItemType;
+    switch (type) {
+        case ItemType::Axe:
+        case ItemType::Sword:
+        case ItemType::Shield:
+        case ItemType::Scythe:
+        case ItemType::Bow:
+        case ItemType::Wand:
+        case ItemType::Staff:
+        case ItemType::Offhand:
+        case ItemType::Daggers:
+        case ItemType::Hammer:
+        case ItemType::Spear:
+            return true;
+        default:
+            return false;
     }
-    return value;
+}
+
+std::string ItemDrops::WeaponCategoryName(GW::Constants::ItemType type, GW::Constants::DamageType damage_type)
+{
+    if (!IsWeaponType(type)) {
+        return "Non-Weapon";
+    }
+    std::string category = GW::Items::GetItemTypeName(type);
+    if (damage_type != GW::Constants::DamageType::None) {
+        category += std::format(" ({})", GW::Items::GetDamageTypeName(damage_type));
+    }
+    return category;
+}
+
+ItemDrops::CsvStats ItemDrops::GetCsvStats() const
+{
+    const auto lock = std::scoped_lock(csv_mutex);
+    return csv_stats;
+}
+
+std::filesystem::path ItemDrops::GetSessionCsvPath() const
+{
+    const auto lock = std::unique_lock(csv_mutex, std::try_to_lock);
+    if (!lock || csv_write_pending || !csv_lines.empty()) return {};
+    return session_csv_path;
 }
 
 std::vector<ItemDrops::PendingDrop*>& ItemDrops::GetDropHistory()
@@ -819,14 +960,26 @@ std::vector<ItemDrops::PendingDrop*>& ItemDrops::GetDropHistory()
 void ItemDrops::ClearDropHistory()
 {
     pending_write_to_csv.clear();
+    pending_full_exports.clear();
     {
         std::scoped_lock lock(csv_mutex);
         csv_lines.clear();
+        session_csv_path.clear(); // next write picks a fresh timestamped file for the new session
+        csv_retry_at = 0;
+        csv_stats = {.session = csv_stats.session + 1};
     }
     for (auto drop : drop_history) {
         delete drop;
     }
     drop_history.clear();
+
+    session_drop_count = 0;
+    session_total_gold_value = 0;
+    tally_by_item_name.clear();
+    tally_by_map.clear();
+    tally_by_rarity.clear();
+    tally_by_type.clear();
+    tally_by_weapon.clear();
 }
 
 bool ItemDrops::IsTrackingEnabled() const
@@ -843,13 +996,18 @@ ItemDrops::PendingDrop::PendingDrop(GW::Item* _item)
     type = item->type;
     rarity = GW::Items::GetRarity(item);
     model_file_id = item->model_file_id;
+    dye = item->dye;
+    is_composite_model = (item->interaction & 4) != 0;
     player_count = GW::PartyMgr::GetPartyPlayerCount() & 0xf;
     hero_count = GW::PartyMgr::GetPartyHeroCount() & 0xf;
     henchman_count = GW::PartyMgr::GetPartyHenchmanCount() & 0xf;
     hard_mode = GW::PartyMgr::GetIsPartyInHardMode();
     value = item->value;
     map_id = GW::Map::GetMapID();
-    icon = Resources::GetItemImage(item);
+    {
+        const auto player = GW::Agents::GetControlledCharacter();
+        is_female_char = player && player->GetIsFemale();
+    }
     Resources::GetMapName(map_id)->wstring();
 
     const wchar_t* item_name_pt = L"\x101";
@@ -900,6 +1058,14 @@ const wchar_t* ItemDrops::PendingDrop::GetCSVHeader()
 GuiUtils::EncString* ItemDrops::PendingDrop::GetItemName()
 {
     return ::GetItemName(item_name_enc);
+}
+
+GwTexture ItemDrops::PendingDrop::GetIcon()
+{
+    if (!model_file_id) {
+        return nullptr;
+    }
+    return Resources::GetItemImage(model_file_id, is_composite_model ? 4u : 0u, dye, is_female_char);
 }
 
 void ItemDrops::AddPendingExport(std::string chosen_path)

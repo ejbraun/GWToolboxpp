@@ -900,7 +900,7 @@ namespace GW {
             Forsaken_Tunnels_Level2,
             Forsaken_Tunnels_Level3, 
 
-            Count = 0x373,
+            Count = 0x382,
         };
     }
 }

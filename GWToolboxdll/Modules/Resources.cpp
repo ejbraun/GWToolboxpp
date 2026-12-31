@@ -1,6 +1,7 @@
 #include "stdafx.h"
 
 #include <DirectXTex.h>
+#include <intrin.h>
 #include <DDSTextureLoader/DDSTextureLoader9.h>
 #include <WICTextureLoader/WICTextureLoader9.h>
 
@@ -39,6 +40,8 @@
 #pragma comment(lib, "bcrypt.lib")
 
 #include <Modules/GwDatModule.h>
+#include <Utils/ItemDye.h>
+#include <Modules/GameSettings.h>
 #include <Constants/EncStrings.h>
 #include <Utils/TextUtils.h>
 #include <Timer.h>
@@ -51,6 +54,42 @@
 
 
 namespace {
+
+    using GW::Constants::HeroID;
+    using GW::Constants::Profession;
+
+    constexpr std::array hero_professions = {
+        std::pair{HeroID::Norgu, Profession::Mesmer},
+        std::pair{HeroID::Goren, Profession::Warrior},
+        std::pair{HeroID::Tahlkora, Profession::Monk},
+        std::pair{HeroID::MasterOfWhispers, Profession::Necromancer},
+        std::pair{HeroID::AcolyteJin, Profession::Ranger},
+        std::pair{HeroID::Koss, Profession::Warrior},
+        std::pair{HeroID::Dunkoro, Profession::Monk},
+        std::pair{HeroID::AcolyteSousuke, Profession::Elementalist},
+        std::pair{HeroID::Melonni, Profession::Dervish},
+        std::pair{HeroID::ZhedShadowhoof, Profession::Elementalist},
+        std::pair{HeroID::GeneralMorgahn, Profession::Paragon},
+        std::pair{HeroID::MargridTheSly, Profession::Ranger},
+        std::pair{HeroID::Zenmai, Profession::Assassin},
+        std::pair{HeroID::Olias, Profession::Necromancer},
+        std::pair{HeroID::MOX, Profession::Dervish},
+        std::pair{HeroID::KeiranThackeray, Profession::Paragon},
+        std::pair{HeroID::Jora, Profession::Warrior},
+        std::pair{HeroID::PyreFierceshot, Profession::Ranger},
+        std::pair{HeroID::Anton, Profession::Assassin},
+        std::pair{HeroID::Livia, Profession::Necromancer},
+        std::pair{HeroID::Hayda, Profession::Paragon},
+        std::pair{HeroID::Kahmu, Profession::Dervish},
+        std::pair{HeroID::Gwen, Profession::Mesmer},
+        std::pair{HeroID::Xandra, Profession::Ritualist},
+        std::pair{HeroID::Vekk, Profession::Elementalist},
+        std::pair{HeroID::Ogden, Profession::Monk},
+        std::pair{HeroID::Miku, Profession::Assassin},
+        std::pair{HeroID::ZeiRi, Profession::Ritualist},
+        std::pair{HeroID::Devona, Profession::Warrior},
+        std::pair{HeroID::GhostOfAlthea, Profession::Mesmer}
+    };
 
     DXGI_FORMAT ConvertD3D9FormatToDXGI(D3DFORMAT d3d9Format)
     {
@@ -108,20 +147,7 @@ namespace {
         }
     }
 
-    constexpr std::array profession_icon_urls = {
-        "",
-        "8/87/Warrior-tango-icon-48",
-        "e/e8/Ranger-tango-icon-48",
-        "5/53/Monk-tango-icon-48",
-        "b/b1/Necromancer-tango-icon-48",
-        "b/b1/Mesmer-tango-icon-48",
-        "4/47/Elementalist-tango-icon-48",
-        "2/2b/Assassin-tango-icon-48",
-        "5/5b/Ritualist-tango-icon-48",
-        "5/5e/Paragon-tango-icon-48",
-        "3/38/Dervish-tango-icon-48"
-    };
-    std::unordered_map<uint32_t, IDirect3DTexture9**> profession_icons;
+    constexpr std::array profession_cells = {10u, 9u, 7u, 4u, 5u, 3u, 2u, 0u, 8u, 6u, 1u};
     std::unordered_map<GW::Constants::SkillID, IDirect3DTexture9**> skill_images;
     std::unordered_map<std::wstring, IDirect3DTexture9**> item_images;
     std::unordered_map<std::string, IDirect3DTexture9**> guild_wars_wiki_images;
@@ -258,9 +284,10 @@ namespace {
     };
 } // namespace
 
-extern "C" __declspec(dllexport) IDirect3DTexture9** __cdecl GetSkillImage(GW::Constants::SkillID skill_id)
+extern "C" __declspec(dllexport) __declspec(noinline) IDirect3DTexture9** __cdecl GetSkillImage(GW::Constants::SkillID skill_id)
 {
-    return Resources::GetSkillImage(skill_id);
+    const auto image = Resources::GetSkillImage(skill_id);
+    return GwDatModule::RetainLegacySkillImage(image, std::to_underlying(skill_id), _ReturnAddress());
 }
 
 Resources::Resources()
@@ -445,7 +472,6 @@ void Resources::Cleanup()
         delete tex;
     }
     item_images.clear();
-    profession_icons.clear();
     damagetype_icons.clear();
     map_names.clear(); // NB: pointers to encoded_string_ids, no need to free memory
     skill_names.clear(); // NB: pointers to encoded_string_ids, no need to free memory
@@ -698,7 +724,7 @@ void Resources::Download(const std::string& url, AsyncLoadMbCallback callback, v
 
 void Resources::Download(const std::string& url, AsyncLoadMbCallback callback, void* context, std::chrono::seconds cache_duration)
 {
-    EnqueueWorkerTask([url, callback, context, &cache_duration] {
+    EnqueueWorkerTask([url, callback, context, cache_duration] {
         const auto get_cache_modified_time = [](const std::filesystem::path& file_name) -> std::optional<std::filesystem::file_time_type> {
             if (!std::filesystem::exists(file_name)) {
                 return std::optional<std::filesystem::file_time_type>();
@@ -786,7 +812,7 @@ void Resources::EnsureFileExists(const std::filesystem::path& path_to_file, cons
     }
 }
 
-HRESULT Resources::TryCreateTexture(IDirect3DDevice9* device, const std::filesystem::path& path_to_file, IDirect3DTexture9** texture, std::wstring& error)
+HRESULT Resources::TryCreateTexture(IDirect3DDevice9* device, const std::filesystem::path& path_to_file, IDirect3DTexture9** texture, std::wstring& error, const bool preserve_file)
 {
     // NB: Some Graphics cards seem to spit out D3DERR_NOTAVAILABLE when loading textures, haven't figured out why but retry if this error is reported
     HRESULT res = D3DERR_NOTAVAILABLE;
@@ -801,7 +827,10 @@ HRESULT Resources::TryCreateTexture(IDirect3DDevice9* device, const std::filesys
         }
     }
     if (res != D3D_OK) {
-        std::filesystem::remove(path_to_file);
+        if (!preserve_file) {
+            std::error_code ec;
+            std::filesystem::remove(path_to_file, ec);
+        }
         StrSwprintf(error, L"Error loading resource from file %s - Error is %S", path_to_file.filename().wstring().c_str(), d3dErrorMessage(res));
         return res;
     }
@@ -838,11 +867,11 @@ HRESULT Resources::TryCreateTexture(IDirect3DDevice9* pDevice, const HMODULE hSr
     return res;
 }
 
-void Resources::LoadTexture(IDirect3DTexture9** texture, const std::filesystem::path& path_to_file, AsyncLoadCallback callback)
+void Resources::LoadTexture(IDirect3DTexture9** texture, const std::filesystem::path& path_to_file, AsyncLoadCallback callback, const bool preserve_file)
 {
-    EnqueueDxTask([path_to_file, texture, callback](IDirect3DDevice9* device) {
+    EnqueueDxTask([path_to_file, texture, callback, preserve_file](IDirect3DDevice9* device) {
         std::wstring error;
-        const HRESULT res = TryCreateTexture(device, path_to_file.c_str(), texture, error);
+        const HRESULT res = TryCreateTexture(device, path_to_file.c_str(), texture, error, preserve_file);
         const bool success = res == D3D_OK;
         if (callback) {
             callback(success, error);
@@ -935,29 +964,22 @@ void Resources::Update(float)
     func();
 }
 
-IDirect3DTexture9** Resources::GetProfessionIcon(GW::Constants::Profession p)
+GwTexture Resources::GetProfessionIcon(GW::Constants::Profession p)
 {
     const auto prof_id = std::to_underlying(p);
-    if (profession_icons.contains(prof_id)) {
-        return profession_icons.at(prof_id);
-    }
-    const auto texture = new IDirect3DTexture9*;
-    *texture = nullptr;
-    profession_icons[prof_id] = texture;
-    if (profession_icon_urls[prof_id][0]) {
-        const auto path = GetPath(PROF_ICONS_PATH);
-        EnsureFolderExists(path);
-        wchar_t local_image[MAX_PATH];
-        swprintf(local_image, _countof(local_image), L"%s\\%d.png", path.c_str(), p);
-        char remote_image[128];
-        snprintf(remote_image, _countof(remote_image), "https://wiki.guildwars.com/images/%s.png", profession_icon_urls[prof_id]);
-        LoadTexture(texture, local_image, remote_image, [prof_id](const bool success, const std::wstring& error) {
-            if (!success) {
-                Log::ErrorW(L"Failed to load icon for profession %d\n%s", prof_id, error.c_str());
-            }
-        });
-    }
-    return texture;
+    if (!prof_id || prof_id >= profession_cells.size()) return UnownedTexture(&empty_texture_ptr);
+    if (GameSettings::GetProfessionIconSource() == GameSettings::ProfessionIconSource::GuildWarsReforged)
+        return GwDatModule::LoadTextureCellFromFileId(387039, profession_cells[prof_id], 64, {});
+
+    // Only the paths are machine-wide. Holding texture handles here would prevent eviction.
+    static const auto paths = [] {
+        std::array<std::filesystem::path, profession_cells.size()> result;
+        const auto folder = GetComputerFolderPath() / PROF_ICONS_PATH;
+        for (size_t id = 1; id < result.size(); ++id)
+            result[id] = folder / std::format(L"{}.png", id);
+        return result;
+    }();
+    return GwDatModule::LoadTextureCellFromFileId(387039, profession_cells[prof_id], 64, paths[prof_id]);
 }
 
 bool Resources::GetTextureSize(IDirect3DTexture9* texture, ImVec2* out)
@@ -989,7 +1011,7 @@ IDirect3DTexture9** Resources::GetDamagetypeImage(std::string dmg_type)
         LoadTexture(texture, local_path, remote_path, [dmg_type](const bool success, const std::wstring& error) {
             if (!success) {
                 const auto dmg_type_wstr = TextUtils::StringToWString(dmg_type);
-                Log::ErrorW(L"Failed to load icon for %d\n%s", dmg_type_wstr.c_str(), error.c_str());
+                Log::ErrorW(L"Failed to load icon for %s\n%s", dmg_type_wstr.c_str(), error.c_str());
             }
         });
     }
@@ -1020,7 +1042,7 @@ IDirect3DTexture9** Resources::GetGuildWarsWikiImage(const char* filename, size_
     };
     const auto texture = new IDirect3DTexture9*;
     *texture = nullptr;
-    guild_wars_wiki_images[filename] = texture;
+    guild_wars_wiki_images[filename_sanitised] = texture;
     static std::filesystem::path path = GetPath(GUILD_WARS_WIKI_FILES_PATH);
     std::wstring folder_error;
     if (!EnsureFolderExists(path, folder_error)) {
@@ -1029,7 +1051,7 @@ IDirect3DTexture9** Resources::GetGuildWarsWikiImage(const char* filename, size_
     }
     const auto path_to_file = std::format("{}\\{}", path.string(), filename_sanitised);
     if (std::filesystem::exists(path_to_file)) {
-        LoadTexture(texture, path_to_file, callback);
+        LoadTexture(texture, path_to_file, callback, true);
         return texture;
     }
     // No local file found; download from wiki via skill link URL
@@ -1092,15 +1114,15 @@ std::filesystem::path Resources::GetExePath()
     return std::filesystem::path(buffer);
 }
 
-IDirect3DTexture9** Resources::GetSkillImage(GW::Constants::SkillID skill_id)
+GwTexture Resources::GetSkillImage(GW::Constants::SkillID skill_id)
 {
     const auto skill = GW::SkillbarMgr::GetSkillConstantData(skill_id);
-    return skill && skill->icon_file_id ? GwDatModule::LoadTextureFromFileId(skill->icon_file_id) : &empty_texture_ptr;
+    return skill && skill->icon_file_id ? GwDatModule::LoadTextureFromFileId(skill->icon_file_id) : UnownedTexture(&empty_texture_ptr);
 }
-IDirect3DTexture9** Resources::GetSkillHiResImage(GW::Constants::SkillID skill_id)
+GwTexture Resources::GetSkillHiResImage(GW::Constants::SkillID skill_id)
 {
     const auto skill = GW::SkillbarMgr::GetSkillConstantData(skill_id);
-    return skill && skill->icon_file_id_hi_res ? GwDatModule::LoadTextureFromFileId(skill->icon_file_id_hi_res) : &empty_texture_ptr;
+    return skill && skill->icon_file_id_hi_res ? GwDatModule::LoadTextureFromFileId(skill->icon_file_id_hi_res) : UnownedTexture(&empty_texture_ptr);
 }
 
 IDirect3DTexture9** Resources::GetSkillImageFromGWW(GW::Constants::SkillID skill_id)
@@ -1131,12 +1153,12 @@ IDirect3DTexture9** Resources::GetSkillImageFromGWW(GW::Constants::SkillID skill
     wchar_t path_to_file[MAX_PATH];
     swprintf(path_to_file, _countof(path_to_file), L"%s\\%d.jpg", path.wstring().c_str(), skill_id);
     if (std::filesystem::exists(path_to_file)) {
-        LoadTexture(texture, path_to_file, callback);
+        LoadTexture(texture, path_to_file, callback, true);
         return texture;
     }
     swprintf(path_to_file, _countof(path_to_file), L"%s\\%d.png", path.wstring().c_str(), skill_id);
     if (std::filesystem::exists(path_to_file)) {
-        LoadTexture(texture, path_to_file, callback);
+        LoadTexture(texture, path_to_file, callback, true);
         return texture;
     }
     // No local file found; download from wiki via skill link URL
@@ -1212,6 +1234,25 @@ GuiUtils::EncString* Resources::GetHeroName(const GW::Constants::HeroID hero_id)
     const auto hero_data = GW::PartyMgr::GetHeroConstData(hero_id);
     hero_names[hero_id] = DecodeStringId(hero_data ? hero_data->name_id : 0x3);
     return hero_names[hero_id];
+}
+
+GW::Constants::Profession Resources::GetHeroProfession(const GW::Constants::HeroID hero_id)
+{
+    for (const auto& [id, profession] : hero_professions) {
+        if (id == hero_id) return profession;
+    }
+    if (hero_id < GW::Constants::HeroID::Merc1 || hero_id > GW::Constants::HeroID::Merc8
+        || GW::Map::GetInstanceType() != GW::Constants::InstanceType::Outpost || !GW::Map::GetIsMapLoaded()) {
+        return GW::Constants::Profession::None;
+    }
+    const auto* hero = GW::PartyMgr::GetHeroInfo(hero_id);
+    return hero ? hero->primary : GW::Constants::Profession::None;
+}
+
+GuiUtils::EncString* Resources::GetCampaignName(const GW::Constants::Campaign campaign)
+{
+    const auto index = static_cast<uint32_t>(campaign);
+    return DecodeStringId(index < _countof(GW::EncStrings::Campaign) ? GW::EncStrings::Campaign[index] : 0);
 }
 
 GuiUtils::EncString* Resources::GetMapName(const GW::Constants::MapID map_id)
@@ -1341,19 +1382,12 @@ GuiUtils::EncString* Resources::DecodeStringId(const uint32_t enc_str_id, GW::Co
     return raw;
 }
 
-namespace {
-    // Packs the item's four dye slots one per byte; GwDatModule blends them (as GW
-    // combines up to four dyes) into the icon's colour. 0 when the item is undyed.
-    uint32_t ItemDyes(GW::Item* item)
-    {
-        return static_cast<uint32_t>(item->dye.dye1)
-            | (static_cast<uint32_t>(item->dye.dye2) << 8)
-            | (static_cast<uint32_t>(item->dye.dye3) << 16)
-            | (static_cast<uint32_t>(item->dye.dye4) << 24);
-    }
+GwTexture Resources::GetItemImage(uint32_t model_file_id, uint32_t interaction, uint32_t dyes, bool is_female, bool* failed_out)
+{
+    return GetItemImage(model_file_id, interaction, ItemDye::FromPacked(dyes), is_female, failed_out);
 }
 
-IDirect3DTexture9** Resources::GetItemImage(uint32_t model_file_id, uint32_t interaction, uint32_t dyes, bool is_female, bool* failed_out)
+GwTexture Resources::GetItemImage(uint32_t model_file_id, uint32_t interaction, const GW::DyeInfo& dye, bool is_female, bool* failed_out)
 {
     if (failed_out)
         *failed_out = false;
@@ -1365,13 +1399,13 @@ IDirect3DTexture9** Resources::GetItemImage(uint32_t model_file_id, uint32_t int
         if (model_file_info) {
             const size_t slots_to_try[] = {10u, is_female ? 5u : 0u};
             static IDirect3DTexture9* null_tex = nullptr;
-            IDirect3DTexture9** result = &null_tex;
+            auto result = UnownedTexture(&null_tex);
             for (const size_t i : slots_to_try) {
                 const uint32_t slot_id = model_file_info->file_ids[i];
                 if (!slot_id)
                     continue;
                 bool slot_failed = false;
-                result = GwDatModule::LoadItemImage(slot_id, dyes, &slot_failed);
+                result = GwDatModule::LoadItemImage(slot_id, dye, &slot_failed);
                 if (*result || !slot_failed)
                     return result; // succeeded, or still resolving - stop here either way
             }
@@ -1381,25 +1415,58 @@ IDirect3DTexture9** Resources::GetItemImage(uint32_t model_file_id, uint32_t int
         }
     }
 
-    return GwDatModule::LoadItemImage(model_file_id, dyes, failed_out);
+    return GwDatModule::LoadItemImage(model_file_id, dye, failed_out);
 }
 
-IDirect3DTexture9** Resources::GetItemImage(GW::Item* item)
+GwTexture Resources::GetItemImage(GW::Item* item)
 {
     if (!(item && item->model_file_id))
         return nullptr;
     const auto player = GW::Agents::GetControlledCharacter();
     const bool is_female = player && player->GetIsFemale();
-    return GetItemImage(item->model_file_id, item->interaction, ItemDyes(item), is_female);
+    return GetItemImage(item->model_file_id, item->interaction, item->dye, is_female);
 }
 
-IDirect3DTexture9** Resources::GetItemImage(const std::wstring& item_name)
+GwTexture Resources::GetItemImage(const std::wstring& item_name)
 {
     if (item_name.empty()) {
         return nullptr;
     }
     if (item_images.contains(item_name)) {
-        return item_images.at(item_name);
+        return UnownedTexture(item_images.at(item_name));
+    }
+    static const std::unordered_map<std::wstring, uint32_t> model_ids = {
+        {L"Heroes' Trifecta", 0x5EFEF},
+        {L"Empowering Feast", 0x5EFEE},
+        {L"Essence of Celerity", 0x458A7},
+        {L"Grail of Might", 0x24BB},
+        {L"Armor of Salvation", 0x458A4},
+        {L"Red Rock Candy", 0x45999},
+        {L"Blue Rock Candy", 0x45998},
+        {L"Green Rock Candy", 0x499ED},
+        {L"Golden Egg", 0x458D4},
+        {L"Candy Apple", 0x52193},
+        {L"Candy Corn", 0x52196},
+        {L"Birthday Cupcake", 0x47C34},
+        {L"Slice of Pumpkin Pie", 0x521AE},
+        {L"War Supplies", 0x5788F},
+        {L"Dwarven Ale", 0x252BD},
+        {L"Lunar Fortune", 0x44C96},
+        {L"Sugary Blue Drink", 0x44CA0},
+        {L"Drake Kabob", 0x38467},
+        {L"Bowl of Skalefin Soup", 0x3846A},
+        {L"Pahnai Salad", 0x3846D},
+        {L"Stalker's Ration", 0x5EFED},
+        {L"Bird's Eye Compass", 0x2595C},
+        {L"Scroll of Hunter's Insight", 0x25970},
+        {L"Demonic Summoning Stone", 0x54991},
+        {L"Scroll of Resurrection", 0x38458},
+        {L"Lockpick", 0x458BC},
+    };
+    if (const auto it = model_ids.find(item_name); it != model_ids.end()) {
+        const auto dye = it->second == 0x54991 ? ItemDye::FromPacked(10, 38) : GW::DyeInfo{};
+        const auto local = GetPath(ITEM_IMAGES_PATH, item_name + L".png");
+        return GwDatModule::LoadItemImage(it->second, dye, nullptr, local);
     }
     const auto callback = [item_name](const bool success, const std::wstring& error) {
         if (!success) {
@@ -1413,13 +1480,13 @@ IDirect3DTexture9** Resources::GetItemImage(const std::wstring& item_name)
     *texture = nullptr;
     item_images[item_name] = texture;
     static std::filesystem::path path = GetPath(ITEM_IMAGES_PATH);
-    ASSERT(EnsureFolderExists(path));
+    if (!EnsureFolderExists(path)) return UnownedTexture(texture);
 
     wchar_t path_to_file[MAX_PATH];
     swprintf(path_to_file, _countof(path_to_file), L"%s\\%s.png", path.c_str(), item_name.c_str());
     if (std::filesystem::exists(path_to_file)) {
-        LoadTexture(texture, path_to_file, callback);
-        return texture;
+        LoadTexture(texture, path_to_file, callback, true);
+        return UnownedTexture(texture);
     }
 
     // No local file found; download from wiki via searching by the item name; the wiki will usually return a 302 redirect if its an exact item match
@@ -1434,20 +1501,21 @@ IDirect3DTexture9** Resources::GetItemImage(const std::wstring& item_name)
         static constexpr ctll::fixed_string SPECIAL_CHARS{R"([\-\[\]{}()*+?.,\^$|#\s])"};
         const std::string sanitized = TextUtils::ctre_regex_replace<SPECIAL_CHARS, R"(\$&)">(item_name_str);
         std::smatch m;
-        // Find first png image that has an alt tag matching the html encoded title of the page
-        char regex_str[255];
-        snprintf(regex_str, sizeof(regex_str), R"(<img[^>]+alt=['"][^>]*%s[^>]*['"][^>]+src=['"]([^"']+)([.](png)))", sanitized.c_str());
-        if (!std::regex_search(response, m, std::regex(regex_str))) {
+        const auto find_image = [&m, &response](const std::string& name) {
+            const std::regex alt_then_src(std::format(R"(<img[^>]+alt=['"][^>]*{}[^>]*['"][^>]+src=['"]([^"']+)([.](png)))", name));
+            const std::regex src_then_alt(std::format(R"(<img[^>]+src=['"]([^"']+)([.](png))['"][^>]*alt=['"][^>]*{})", name));
+            return std::regex_search(response, m, alt_then_src) || std::regex_search(response, m, src_then_alt);
+        };
+        if (!find_image(sanitized)) {
             // Failed to find via item name; try via page title
             const std::regex title_finder("<title>(.*) - Guild Wars Wiki.*</title>");
             if (!std::regex_search(response, m, title_finder)) {
-                trigger_failure_callback(callback, L"Failed to find title HTML for %s from wiki", item_name.c_str());
+                trigger_failure_callback(callback, L"Failed to find title HTML for %ls from wiki", item_name.c_str());
                 return;
             }
             const std::string html_item_name = TextUtils::HtmlEncode(m[1].str());
-            snprintf(regex_str, sizeof(regex_str), R"(<img[^>]+alt=['"][^>]*%s[^>]*['"][^>]+src=['"]([^"']+)([.](png)))", html_item_name.c_str());
-            if (!std::regex_search(response, m, std::regex(regex_str))) {
-                trigger_failure_callback(callback, L"Failed to find image HTML for %s from wiki", item_name.c_str());
+            if (!find_image(html_item_name)) {
+                trigger_failure_callback(callback, L"Failed to find image HTML for %ls from wiki", item_name.c_str());
                 return;
             }
         }
@@ -1464,7 +1532,7 @@ IDirect3DTexture9** Resources::GetItemImage(const std::wstring& item_name)
         }
         LoadTexture(texture, path_to_file, url, callback);
     });
-    return texture;
+    return UnownedTexture(texture);
 }
 
 bool Resources::SaveTextureToFile(IDirect3DTexture9* texture, const std::filesystem::path& file_path)

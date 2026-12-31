@@ -154,7 +154,8 @@ namespace {
                 const auto packet = (GW::UI::UIPacket::kAgentSkillPacket*)wparam;
                 OnSkillCompleted(packet->agent_id, packet->skill_id);
             } break;
-            case GW::UI::UIMessage::kAgentSkillCancelled: {
+            case GW::UI::UIMessage::kAgentSkillCancelled:
+            case GW::UI::UIMessage::kAgentSkillInterrupted: {
                 const auto packet = (GW::UI::UIPacket::kAgentSkillPacket*)wparam;
                 OnSkillCancelledOrInterrupted(packet->agent_id, packet->skill_id);
             } break;
@@ -167,7 +168,7 @@ void SkillMonitorWidget::Initialize()
 {
     SnapsToPartyWindow::Initialize();
     SettingsRegistry::Register(this, settings);
-    GW::UI::UIMessage ui_messages[] = {GW::UI::UIMessage::kAgentSkillActivated, GW::UI::UIMessage::kAgentSkillActivatedInstantly, GW::UI::UIMessage::kAgentSkillCancelled, GW::UI::UIMessage::kAgentSkillStartedCast};
+    GW::UI::UIMessage ui_messages[] = {GW::UI::UIMessage::kAgentSkillActivated, GW::UI::UIMessage::kAgentSkillActivatedInstantly, GW::UI::UIMessage::kAgentSkillCancelled, GW::UI::UIMessage::kAgentSkillInterrupted, GW::UI::UIMessage::kAgentSkillStartedCast};
     for (auto message_id : ui_messages) {
         RegisterUIMessageCallback(&PostUIMessage_Entry, message_id, OnPostUIMessage, 0x4000);
     }

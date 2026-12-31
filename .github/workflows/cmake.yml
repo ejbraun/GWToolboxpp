@@ -14,6 +14,10 @@ on:
       - '**/*.c'
       - '**/*.h'
       - '**/*.h.in'
+      - 'GWToolboxdll/Windows/TrackerAdvanced/profiles/*.json'
+      - 'Dependencies/GWCA/native/LegacyExports.txt'
+      - 'Dependencies/GWCA/native/*.cmake'
+      - 'Dependencies/GWCA/native/GenerateForwarder.py'
       - '**/*.patch.txt'
       # Win32 resources
       - '**/*.rc'
@@ -144,40 +148,7 @@ jobs:
           !${{runner.workspace}}/GWToolboxpp/bin/RelWithDebInfo/**/*.pdb
           !${{runner.workspace}}/GWToolboxpp/bin/RelWithDebInfo/**/*.pdb.gz
 
-    # --- fork-only: third-party plugin artifacts --------------------------------
-    # Every publishable file the plugin build drops into bin/ (DLL and generated
-    # .version.json sidecar from cmake/gwtoolboxdll_plugins.cmake's
-    # POST_BUILD) is staged for the release uncompressed - one loose, top-level
-    # asset each. Plugin names come straight from add_tb_plugin() so a new plugin
-    # is picked up automatically; ExamplePlugin is excluded (sample; also
-    # -DGWTOOLBOX_BUILD_EXAMPLE_PLUGIN=OFF in CI). Guarded off upstream, which
-    # ships no third-party plugins. Also stages each plugin's optional
-    # plugins/<Name>/<Name>.patch.txt straight from source (not a build output,
-    # so it's not under bin/) - see AGENTS.md's "Plugin version bumps" entry.
-    # Raw and compressed PDBs stay local and are excluded from staging.
-    - name: Stage plugin artifacts
-      if: github.ref == 'refs/heads/master' && github.repository != 'gwdevhub/GWToolboxpp'
-      shell: pwsh
-      working-directory: ${{ github.workspace }}
-      run: |
-        $bin = "${{runner.workspace}}/GWToolboxpp/bin/RelWithDebInfo"
-        $staging = Join-Path $env:GITHUB_WORKSPACE 'staging/plugins'
-        Remove-Item -Recurse -Force (Join-Path $env:GITHUB_WORKSPACE 'staging') -ErrorAction SilentlyContinue
-        New-Item -ItemType Directory -Force -Path $staging | Out-Null
-        $plugins = Select-String -Path cmake/gwtoolboxdll_plugins.cmake -Pattern 'add_tb_plugin\(([A-Za-z0-9_]+)' -AllMatches |
-          ForEach-Object { $_.Matches.Groups[1].Value } |
-          Where-Object { $_ -ne 'ExamplePlugin' } | Select-Object -Unique
-        if (-not $plugins) { Write-Host 'no plugins to stage'; exit 0 }
-        foreach ($p in $plugins) {
-          $files = Get-ChildItem "$bin/$p.*" -File -ErrorAction SilentlyContinue |
-            Where-Object { $_.Name -notmatch '(?i)\.pdb(?:\.gz)?$' }
-          if (-not $files) { Write-Warning "no build output for plugin $p"; continue }
-          $files | Copy-Item -Destination $staging
-          $patchNotes = "plugins/$p/$p.patch.txt"
-          if (Test-Path $patchNotes) { Copy-Item $patchNotes -Destination $staging }
-        }
-        Get-ChildItem $staging | Format-Table Name, Length -AutoSize
-
+    # Former plugin features are linked into Toolbox. The optional SDK example stays out of CI.
     - name: Determine release version
       id: version
       if: github.ref == 'refs/heads/master' && github.repository != 'gwdevhub/GWToolboxpp'
@@ -198,17 +169,8 @@ jobs:
         "should_release=$shouldRelease" >> $env:GITHUB_OUTPUT
         Write-Host "Target tag: $tag; create release: $shouldRelease"
 
-    # Upstream signs GWToolbox.exe / GWToolboxdll.dll / the plugin DLLs in place
-    # here with a Certum SimplySign cert, then regenerates each plugin manifest's
-    # sha256 post-sign. This fork has no signing secrets, so it ships everything
-    # unsigned and those steps are omitted entirely.
-    # --- fork-only: publish every plugin to the backend's private GCS bucket ----
-    # The gwsctracker backend fetches each plugin's <Name>.dll + <Name>.version.json
-    # from gs://<bucket>/plugins/<Name>/ at runtime instead of bundling them, so a
-    # plugin-only update needs no backend redeploy (SCTracker via PluginArtifactCache;
-    # the rest via the `modules` registry, spec 08-module-entitlements). Runs on
-    # every master build. Needs the GCP_SA_KEY secret + the GCP_PLUGIN_BUCKET repo
-    # variable; a no-op on forks without them.
+    # The fork ships unsigned binaries. The manifest hash covers the final DLL.
+    # GWRLauncher fetches the Toolbox artifact from the backend's existing private bucket.
     - name: Authenticate to Google Cloud (plugin bucket)
       if: github.ref == 'refs/heads/master' && github.repository != 'gwdevhub/GWToolboxpp' && env.GCP_SA_KEY != ''
       uses: google-github-actions/auth@v2
@@ -219,7 +181,7 @@ jobs:
       if: github.ref == 'refs/heads/master' && github.repository != 'gwdevhub/GWToolboxpp' && env.GCP_SA_KEY != ''
       uses: google-github-actions/setup-gcloud@v2
 
-    - name: Publish plugins to GCS
+    - name: Publish Toolbox to GCS
       if: github.ref == 'refs/heads/master' && github.repository != 'gwdevhub/GWToolboxpp' && env.GCP_SA_KEY != ''
       shell: bash
       working-directory: ${{ github.workspace }}
@@ -228,35 +190,7 @@ jobs:
         if [ -z "$BUCKET" ]; then
           echo "GCP_PLUGIN_BUCKET repo variable is not set; skipping"; exit 0
         fi
-        shopt -s nullglob
-        published=0
-        for dll in staging/plugins/*.dll; do
-          name="$(basename "$dll" .dll)"
-          # DLL first, manifest second: a backend refresh racing the two uploads then
-          # never sees a manifest sha256 pointing ahead of the bytes. --cache-control
-          # keeps any GCS/CDN layer from stacking staleness on the backend's own TTL.
-          gcloud storage cp "$dll" "gs://$BUCKET/plugins/$name/$name.dll" --cache-control=no-cache
-          if [ -f "staging/plugins/$name.version.json" ]; then
-            gcloud storage cp "staging/plugins/$name.version.json" \
-              "gs://$BUCKET/plugins/$name/$name.version.json" --cache-control=no-cache
-          fi
-          # Optional patch notes (see AGENTS.md's "Plugin version bumps" entry) - CI only ever
-          # overwrites this object with whatever's currently in the source tree; the append-only
-          # accumulation happens in the git history, not here.
-          if [ -f "staging/plugins/$name.patch.txt" ]; then
-            gcloud storage cp "staging/plugins/$name.patch.txt" \
-              "gs://$BUCKET/plugins/$name/$name.patch.txt" --cache-control=no-cache
-          fi
-          published=$((published + 1))
-        done
-        echo "published $published plugin(s) to gs://$BUCKET/plugins/"
-
-        # Also serve the toolbox dll itself. gwsctracker hosts it at plugins/GWToolboxdll/
-        # (registered under module key `gwtoolbox`); GW Launcher Reforged pulls this build.
-        # It is not an add_tb_plugin() target, so "Stage plugin artifacts" skips it. Its
-        # CMake POST_BUILD now uses the shared manifest writer with the integer fork
-        # revision, ABI and build ID; the display version stays in the DLL resource.
-        # Publish that manifest and the cumulative fork patch notes alongside the DLL.
+        # Publish the host, monotonic revision manifest, and cumulative patch notes in that order.
         TB_DLL="${{runner.workspace}}/GWToolboxpp/bin/RelWithDebInfo/GWToolboxdll.dll"
         if [ -f "$TB_DLL" ]; then
           TB_MANIFEST="${TB_DLL%.dll}.version.json"
@@ -294,40 +228,8 @@ jobs:
         git tag "$TAG_NAME"
         git push origin "$TAG_NAME"
 
-        # Plugin artifacts are staged only on the fork (see "Stage plugin
-        # artifacts") - attach each as a loose, top-level asset when present.
-        EXTRA=()
-        if [ -d staging/plugins ]; then
-          for f in staging/plugins/*; do [ -e "$f" ] && EXTRA+=("$f"); done
-        fi
-
         gh release create "$TAG_NAME" \
           --title "$TAG_NAME" \
           --notes-file release_notes.md \
           "$BIN_DIR/GWToolbox.exe" "$BIN_DIR/GWToolboxdll.dll" \
-          "$BIN_DIR/GWToolboxdll.version.json" "GWToolboxdll/GWToolboxdll.patch.txt" "${EXTRA[@]}"
-
-    # --- fork-only: rolling plugins-latest release --------------------------------
-    # Plugins link against GWToolboxdll, so every master build produces a fresh
-    # compatible set. This keeps a single "plugins-latest" pre-release whose assets
-    # (the loose plugin build artifacts) are overwritten in place on every master
-    # build - independent of the versioned GWToolbox release above, which only
-    # fires when the Toolbox fork revision produces a new release tag.
-    - name: Publish rolling plugins-latest release
-      if: github.ref == 'refs/heads/master' && github.repository != 'gwdevhub/GWToolboxpp' && hashFiles('staging/plugins/**') != ''
-      shell: bash
-      working-directory: ${{ github.workspace }}
-      env:
-        GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-      run: |
-        if ! gh release view plugins-latest >/dev/null 2>&1; then
-          gh release create plugins-latest \
-            --prerelease \
-            --title "Plugins (latest master)" \
-            --notes "Third-party plugin build artifacts, refreshed on every master push. Rolling: assets are overwritten in place, not versioned."
-        fi
-        # One-time cleanup: drop the zipped asset an earlier version of this workflow uploaded.
-        gh release delete-asset plugins-latest plugins.zip -y 2>/dev/null || true
-        assets=()
-        for f in staging/plugins/*; do [ -e "$f" ] && assets+=("$f"); done
-        gh release upload plugins-latest --clobber "${assets[@]}"
+          "$BIN_DIR/GWToolboxdll.version.json" "GWToolboxdll/GWToolboxdll.patch.txt"

@@ -1,3 +1,6 @@
+#include <Widgets/Timers/AgentPopTimer.h>
+#include <Widgets/Timers/DeathPenaltyTimer.h>
+#include <Widgets/Timers/HeartbeatPlugin.h>
 #include "stdafx.h"
 
 #include <GWCA/Constants/Constants.h>
@@ -518,6 +521,10 @@ void TimerWidget::DrawSettingsInternal()
         ImGui::Checkbox(timers[i].first, timers[i].second);
     }
     ImGui::Unindent();
+    HeartbeatPlugin::Instance().DrawTimerSettings("Heartbeat Timer");
+    AgentPopTimer::Instance().DrawTimerSettings("Agent Pop Timer");
+    DeathPenaltyTimer::Instance().DrawTimerSettings("Death Penalty Timer");
+    ImGui::Separator();
     ImGui::CheckboxWithHelp("Show spirit timers", &settings.show_spirit_timers, "Time until spirits die in seconds");
     if (settings.show_spirit_timers) {
         ImGui::Indent();

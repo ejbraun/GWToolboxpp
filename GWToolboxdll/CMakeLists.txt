@@ -148,15 +148,29 @@ file(GLOB SOURCES CONFIGURE_DEPENDS
     "Constants/*.cpp"
     "Modules/*.h"
     "Modules/*.cpp"
+    "Modules/SCTracker/*.h"
+    "Modules/SCTracker/*.cpp"
+    "Modules/SCTools/*.h"
+    "Modules/SCTools/*.cpp"
     "Utils/*.h"
     "Utils/*.cpp"
     "Utils/*.ixx"
     "Widgets/*.h"
     "Widgets/*.cpp"
+    "Widgets/Timers/*.h"
+    "Widgets/Timers/*.cpp"
+    "Widgets/TacticalMinimap/*.h"
+    "Widgets/TacticalMinimap/*.cpp"
     "Widgets/Minimap/*.h"
     "Widgets/Minimap/*.cpp"
     "Windows/*.h"
     "Windows/*.cpp"
+    "Windows/TrackerAdvanced/*.h"
+    "Windows/TrackerAdvanced/*.cpp"
+    "Windows/Playbooks/*.cpp"
+    "Windows/Playbooks/*.h"
+    "Windows/EnvironmentAndLighting/*.cpp"
+    "Windows/EnvironmentAndLighting/*.h"
     "Windows/Hotkeys/*.h"
     "Windows/Hotkeys/*.cpp"
     "Windows/Pathfinding/*.h"
@@ -217,23 +231,9 @@ set_source_files_properties(
     "${CMAKE_CURRENT_SOURCE_DIR}/Utils/GwDat/AtexDecompress.cpp"
     PROPERTIES COMPILE_FLAGS "/W0")
 
-# Re-embed the current Dependencies/GWCA/bin/gwca.dll on every build
-set(GWCA_EMBED_DLL "${CMAKE_SOURCE_DIR}/Dependencies/GWCA/bin/gwca.dll")
-set(GWCA_EMBED_STAMP "${CMAKE_CURRENT_BINARY_DIR}/gwca_embed_stamp.h")
-if(NOT EXISTS "${GWCA_EMBED_STAMP}")
-    file(WRITE "${GWCA_EMBED_STAMP}" "#define GWCA_EMBED_HASH \"\"\n")
-endif()
-add_custom_target(gwca_embed_stamp ALL
-    COMMAND "${CMAKE_COMMAND}"
-            -D "GWCA_EMBED_DLL=${GWCA_EMBED_DLL}"
-            -D "GWCA_EMBED_STAMP=${GWCA_EMBED_STAMP}"
-            -P "${CMAKE_SOURCE_DIR}/cmake/embed_gwca_stamp.cmake"
-    BYPRODUCTS "${GWCA_EMBED_STAMP}"
-    COMMENT "Checking embedded gwca.dll is current"
-    VERBATIM)
-add_dependencies(GWToolboxdll gwca_embed_stamp)
-set_source_files_properties("${CMAKE_CURRENT_SOURCE_DIR}/GWToolbox.rc"
-    PROPERTIES OBJECT_DEPENDS "${GWCA_EMBED_DLL};${GWCA_EMBED_STAMP}")
+target_link_libraries(GWToolboxdll PRIVATE gwca_native)
+include("${GWCA_FOLDER}/native/Forwarder.cmake")
+embed_gwca_forwarder(GWToolboxdll)
 
 # auto-generated files - export header & pch 
 include(GenerateExportHeader)
@@ -246,10 +246,7 @@ source_group(Generated FILES ${CMAKE_CURRENT_BINARY_DIR}/gwtoolboxdll_export.h)
 target_precompile_headers(GWToolboxdll PRIVATE "stdafx.h")
 source_group(Generated REGULAR_EXPRESSION cmake_pch)
 
-target_compile_definitions(GWToolboxdll PRIVATE
-    "_USRDLL"
-    "GWCA_IMPORT"
-    )
+target_compile_definitions(GWToolboxdll PRIVATE "_USRDLL")
       
 target_compile_options(GWToolboxdll PRIVATE /Gy /utf-8)
 target_compile_options(GWToolboxdll PRIVATE $<$<CONFIG:RelWithDebInfo>:/Zi>)
@@ -274,7 +271,6 @@ target_link_options(GWToolboxdll PRIVATE
     $<$<CONFIG:RelWithDebInfo>:/OPT:NOICF>
     $<$<CONFIG:Debug>:/NODEFAULTLIB:LIBCMT>
     /IGNORE:4099 # pdb not found for github action
-    "/DELAYLOAD:gwca.dll"
     )
 
 target_include_directories(GWToolboxdll PRIVATE
@@ -284,6 +280,29 @@ target_include_directories(GWToolboxdll PRIVATE
     ) 
 
 include(imgui_fonts)
+
+# SCTracker's server checks this protocol with X-Plugin-Version and GET /plugin-version.
+set(SCTRACKER_PLUGIN_VERSION 16)
+configure_file("Modules/SCTracker/PluginVersion.generated.h.in"
+    "${CMAKE_CURRENT_BINARY_DIR}/PluginVersion.generated.h" @ONLY)
+
+file(GLOB SCRIPTING_SOURCES CONFIGURE_DEPENDS
+    "Modules/SCTools/Scripting/*.h"
+    "Modules/SCTools/Scripting/*.cpp")
+# Keep the scripting headers (especially io.h) local to the sources that consume them.
+set_source_files_properties(${SCRIPTING_SOURCES}
+    "Modules/SCTools.cpp"
+    "Modules/SCTools/ProjectileIndicator.cpp"
+    "Modules/SCTools/SpeedrunScriptingTools.cpp"
+    PROPERTIES INCLUDE_DIRECTORIES "${CMAKE_CURRENT_SOURCE_DIR}/Modules/SCTools/Scripting")
+target_sources(GWToolboxdll PRIVATE
+    ${SCRIPTING_SOURCES}
+    "${PROJECT_SOURCE_DIR}/plugins/Base/PluginUtils.cpp"
+    "${PROJECT_SOURCE_DIR}/plugins/Base/ToolboxPlugin.cpp"
+    "${PROJECT_SOURCE_DIR}/plugins/Base/ToolboxUIPlugin.cpp")
+target_include_directories(GWToolboxdll PRIVATE "${PROJECT_SOURCE_DIR}/plugins/Base")
+set_source_files_properties("GWToolbox.rc" PROPERTIES OBJECT_DEPENDS
+    "${CMAKE_CURRENT_SOURCE_DIR}/Windows/TrackerAdvanced/profiles/gwammsc.json;${CMAKE_CURRENT_SOURCE_DIR}/Windows/TrackerAdvanced/profiles/ldoa.json")
 
 find_package(minhook CONFIG REQUIRED)
 
@@ -314,7 +333,6 @@ target_link_libraries(GWToolboxdll PRIVATE
     # libs:
     Dbghelp.lib # for MiniDump
     bcrypt.lib  # for SHA256 (Resources.cpp)
-	delayimp # for delay loading gwca
     )
 
 file(GLOB FXC_PATHS "C:/Program Files (x86)/Windows Kits/10/bin/*/x86")
@@ -325,22 +343,30 @@ endif(NOT FXC)
 
 file(GLOB HLSL_VERTEX_SHADER_FILES CONFIGURE_DEPENDS
     Widgets/Minimap/Shaders/*_vs.hlsl
+    Windows/EnvironmentAndLighting/Shaders/*_vs.hlsl
 )
 file(GLOB HLSL_PIXEL_SHADER_FILES CONFIGURE_DEPENDS
     Widgets/Minimap/Shaders/*_ps.hlsl
+    Windows/EnvironmentAndLighting/Shaders/*_ps.hlsl
 )
 
+file(GLOB HLSL_INCLUDES CONFIGURE_DEPENDS Windows/EnvironmentAndLighting/Shaders/*.hlsli)
 set_source_files_properties(${HLSL_VERTEX_SHADER_FILES} PROPERTIES ShaderType "vs")
 set_source_files_properties(${HLSL_PIXEL_SHADER_FILES} PROPERTIES ShaderType "ps")
 
+set(SHADER_OUTPUT_DIR "${CMAKE_CURRENT_BINARY_DIR}/$<CONFIG>/CompiledShaders")
+target_include_directories(GWToolboxdll PRIVATE "${CMAKE_CURRENT_BINARY_DIR}/$<CONFIG>")
 foreach(FILE ${HLSL_VERTEX_SHADER_FILES} ${HLSL_PIXEL_SHADER_FILES})
   get_filename_component(FILE_NOEXT ${FILE} NAME_WE)
-  get_filename_component(FILE_DIR ${FILE} DIRECTORY)
   get_source_file_property(shadertype ${FILE} ShaderType)
-  set(OUTPUT_FILE ${FILE_DIR}/${FILE_NOEXT}.h)
-  add_custom_command(OUTPUT ${OUTPUT_FILE}
-                     COMMAND ${FXC} /nologo /E main /T ${shadertype}_3_0 /Vn ${FILE_NOEXT} /O3 /Zi /Fh ${OUTPUT_FILE} ${FILE}
-                     MAIN_DEPENDENCY ${FILE}
+  set(OUTPUT_FILE "${SHADER_OUTPUT_DIR}/${FILE_NOEXT}.h")
+  add_custom_command(OUTPUT "${OUTPUT_FILE}"
+                     COMMAND ${CMAKE_COMMAND} -E make_directory "${SHADER_OUTPUT_DIR}"
+                     COMMAND ${FXC} /nologo /E main /T ${shadertype}_3_0 /Vn ${FILE_NOEXT} /O3
+                             "$<$<CONFIG:Debug>:/Zi>" /Fh "${OUTPUT_FILE}" "${FILE}"
+                     MAIN_DEPENDENCY "${FILE}"
+                     DEPENDS ${HLSL_INCLUDES}
+                     COMMAND_EXPAND_LISTS
                      COMMENT "HLSL ${FILE}"
                      WORKING_DIRECTORY ${CMAKE_CURRENT_SOURCE_DIR}
                      VERBATIM)

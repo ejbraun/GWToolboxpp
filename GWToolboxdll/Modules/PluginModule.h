@@ -3,6 +3,7 @@
 #include <ToolboxUIElement.h>
 #include <Utils/GwrlProtocol.h>
 #include <atomic>
+#include <memory>
 #include <mutex>
 #include <../plugins/Base/ToolboxPlugin.h>
 
@@ -18,6 +19,7 @@ public:
         std::filesystem::path path;
         HMODULE dll = nullptr;
         ToolboxPlugin* instance = nullptr;
+        std::unique_ptr<ToolboxPlugin> api_adapter;
         bool initialized = false;
         bool terminating = false;
         bool termination_signalled = false;
@@ -48,7 +50,7 @@ public:
     void DrawSettingsInternal() override;
     void LoadSettings(SettingsDoc& doc, ToolboxIni* legacy) override;
     void SaveSettings(SettingsDoc& doc) override;
-    bool LoadGlobalSettings(SettingsDoc& doc, ToolboxIni* legacy);
+    bool LoadGlobalSettings(const SettingsDoc& doc);
     void SaveGlobalSettings(SettingsDoc& doc);
     void Update(float) override;
     void Initialize() override;
@@ -59,7 +61,7 @@ public:
 
     static std::unique_lock<std::recursive_mutex> AcquireLock();
     static std::vector<ToolboxPlugin*> GetPlugins();
-    static std::vector<Gwrl::Artifact> Inventory(bool refresh = false);
+    static std::vector<Gwrl::Artifact> LegacyInventory();
     static bool ReserveUpdate(const std::vector<std::string>& names, bool all, std::string& error);
     static void StartUpdateUnload();
     static bool UpdateReleased();

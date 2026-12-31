@@ -1,6 +1,5 @@
 #include "stdafx.h"
 
-#include <Utils/GWCACompatibility.h>
 
 #include <GWCA/Utilities/Hooker.h>
 #include <GWCA/Utilities/Scanner.h>
@@ -306,6 +305,8 @@ namespace {
         InfoField("Bag/Slot", "%s", slot);
         InfoField("ModelID", "%d", item->model_id);
         InfoField("Name", "%s", name->string().c_str());
+        InfoField("Dyes", "%d %d %d %d", static_cast<int>(item->dye.dye1), static_cast<int>(item->dye.dye2), static_cast<int>(item->dye.dye3), static_cast<int>(item->dye.dye4));
+        InfoField("Dye tint", "%d", static_cast<int>(item->dye.dye_tint));
         ImGui::Image(*Resources::GetItemImage(item), {48, 48});
         auto draw_advanced = [&, item] {
             InfoField("Addr", "%p", item);
@@ -589,9 +590,9 @@ namespace {
         GW::Hook::LeaveHook();
     }
 
-    std::unordered_map<uint32_t, IDirect3DTexture9**> textures_created_by_file_id;
-    std::unordered_map<IDirect3DTexture9**, uint32_t> texture_file_ids;
-    std::vector<IDirect3DTexture9**> textures_created;
+    std::unordered_map<uint32_t, GwTexture> textures_created_by_file_id;
+    std::unordered_map<GwTexture, uint32_t> texture_file_ids;
+    std::vector<GwTexture> textures_created;
 
     bool OnGWCASendUIMessage(GW::UI::UIMessage msgid, void* wParam, void* lParam, bool skip_hooks)
     {
@@ -949,25 +950,25 @@ namespace {
         static bool game_master_mode = false;
         if (ImGui::Checkbox("Game Master Mode", &game_master_mode)) {
             if (game_master_mode) {
-                GWCACompatibility::PlayerFlags(*GW::GetCharContext()) |= 0x8;
+                GW::GetCharContext()->player_flags |= 0x8;
             }
             else {
-                GWCACompatibility::PlayerFlags(*GW::GetCharContext()) ^= 0x8;
+                GW::GetCharContext()->player_flags ^= 0x8;
             }
         }
         if (ImGui::Button("Open Text Dev Window")) {
             GW::GameThread::Enqueue([] {
-                GWCACompatibility::PlayerFlags(*GW::GetCharContext()) |= 0x8;
+                GW::GetCharContext()->player_flags |= 0x8;
                 GW::UI::UIPacket::kKeyAction packet;
                 packet.gw_key = (GW::UI::ControlAction)0x25;
                 packet.state_flags = 0x6; // Ctrl and shift
                 GW::UI::SendFrameUIMessage(GW::UI::GetChildFrame(GW::UI::GetFrameByLabel(L"Game"), 6), GW::UI::UIMessage::kKeyDown, &packet);
-                GWCACompatibility::PlayerFlags(*GW::GetCharContext()) ^= 0x8;
+                GW::GetCharContext()->player_flags ^= 0x8;
             });
         }
         if (ImGui::Button("Open GM Start Menu?")) {
             GW::GameThread::Enqueue([] {
-                GWCACompatibility::PlayerFlags(*GW::GetCharContext()) |= 0x8;
+                GW::GetCharContext()->player_flags |= 0x8;
                 GW::UI::SendUIMessage((GW::UI::UIMessage)0x1000008a, 0, 0);
                 // GW::GetCharContext()->player_flags ^= 0x8;
             });
@@ -1149,6 +1150,14 @@ void InfoWindow::Draw(IDirect3DDevice9*)
                 InfoField("Position##cam_pos", "%.2f, %.2f, %.2f", cam->position.x, cam->position.y, cam->position.z);
                 InfoField("Target##cam_target", "%.2f, %.2f, %.2f", cam->look_at_target.x, cam->look_at_target.y, cam->look_at_target.z);
                 InfoField("Yaw/Pitch##cam_angle", "%.2f, %.2f", cam->GetCurrentYaw(), cam->pitch);
+                const auto fov_degrees = cam->GetFieldOfView() * 180.f / DirectX::XM_PI;
+                InfoField("Field of view##cam_fov", "%.1f degrees", fov_degrees);
+                if (ImGui::Button("Copy camera##cam_copy")) {
+                    const auto line = std::format("map {} eye {:.2f} {:.2f} {:.2f} target {:.2f} {:.2f} {:.2f} fov {:.1f}", static_cast<uint32_t>(GW::Map::GetMapID()), cam->position.x, cam->position.y, cam->position.z,
+                                                  cam->look_at_target.x, cam->look_at_target.y, cam->look_at_target.z, fov_degrees);
+                    ImGui::SetClipboardText(line.c_str());
+                }
+                ImGui::ShowHelp("Copies the map, camera position, target and field of view as one line of text,\nto note a camera spot or share it with someone.");
             }
         }
         if (settings.show_player && ImGui::CollapsingHeader("Player")) {

@@ -4,6 +4,7 @@
 
 #include <Modules/Resources.h>
 #include <Modules/ToolboxTheme.h>
+#include <Windows/SettingsWindow.h>
 #include <Utils/FilePersistence.h>
 
 #include "GWToolbox.h"
@@ -82,17 +83,12 @@ namespace {
             return false;
         }
         if (!file_exists) return false;
-        std::ifstream file(path, std::ios::binary);
-        if (!file) {
-            error = std::format("Unable to open '{}'", path.string());
-            return false;
-        }
-        const std::string buffer{std::istreambuf_iterator(file), {}};
-        auto staged = value;
-        if (!file.good() && !file.eof()) {
+        std::string buffer;
+        if (!FilePersistence::ReadFileBytes(path, buffer)) {
             error = std::format("Unable to read '{}'", path.string());
             return false;
         }
+        auto staged = value;
         if (glz::read<glz::opts{.error_on_unknown_keys = false}>(staged, buffer)) {
             error = std::format("Unable to parse '{}'", path.string());
             return false;
@@ -115,7 +111,7 @@ namespace {
             error = config_lock.Error();
             return false;
         }
-        return FilePersistence::AtomicWrite(path, buffer, error);
+        return FilePersistence::WriteIfChanged(path, buffer, error);
     }
 
     ToolboxTheme::ThemeSettings ThemeFromStyle(const ImGuiStyle& style, const float font_scale)
@@ -201,6 +197,22 @@ ImGuiStyle ToolboxTheme::DefaultTheme()
     style.Colors[ImGuiCol_HeaderHovered] = ImColor(0xCCF03200);
     style.Colors[ImGuiCol_HeaderActive] = ImColor(0xCCFA3C00);
     return style;
+}
+
+void ToolboxTheme::Initialize()
+{
+    ToolboxUIElement::Initialize();
+    for (const auto* label : {
+             "Restore Default", "Global Alpha", "Global Font Scale",
+             "Window Padding", "Window Rounding", "Frame Padding", "Frame Rounding",
+             "Item Spacing", "Item InnerSpacing", "Indent Spacing",
+             "Scrollbar Size", "Scrollbar Rounding", "Grab MinSize", "Grab Rounding",
+             "Window Title Align", "Button Text Align"}) {
+        SettingsWindow::RegisterSearchLabel(SettingsName(), label);
+    }
+    for (auto i = 0; i < ImGuiCol_COUNT; i++) {
+        SettingsWindow::RegisterSearchLabel(SettingsName(), ImGui::GetStyleColorName(i));
+    }
 }
 
 void ToolboxTheme::Terminate()

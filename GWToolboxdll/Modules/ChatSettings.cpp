@@ -95,7 +95,7 @@ namespace {
     wchar_t* OnColorHexOrLabelToColor(wchar_t* token, GW::Chat::Color* color_out, uint32_t color_out_len) {
         GW::Hook::EnterHook();
         if (token && *token == L'@' && color_out_len == 1) {
-            const auto out = wcschr(token, L'>');
+            const auto out = token + 1 + wcscspn(token + 1, L" >");
             const std::wstring token_label(&token[1], out);
             if (chat_token_colors.contains(token_label)) {
                 *color_out = chat_token_colors[token_label];

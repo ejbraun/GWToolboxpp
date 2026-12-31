@@ -1,7 +1,7 @@
 #pragma once
 
 #ifndef DLLAPI
-#ifdef GWCA_IMPORT
+#ifndef BUILD_DLL
 #define DLLAPI
 #else
 #define DLLAPI extern "C" __declspec(dllexport)

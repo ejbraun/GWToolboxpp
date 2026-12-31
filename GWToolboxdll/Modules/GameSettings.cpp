@@ -1,6 +1,5 @@
 #include "stdafx.h"
 
-#include <Utils/GWCACompatibility.h>
 
 #include <GWCA/Utilities/MemoryPatcher.h>
 #include <GWCA/Utilities/Scanner.h>
@@ -139,7 +138,6 @@ namespace {
     clock_t activity_timer = 0;
 
     bool skip_characters_from_another_campaign_prompt = true;
-    bool remove_window_border_in_windowed_mode = false;
 
     bool was_leading = true;
 
@@ -249,7 +247,6 @@ namespace {
         {GW::Constants::SkillID::Heal_Area, GW::Constants::SkillID::Kareis_Healing_Circle},
         {GW::Constants::SkillID::Heal_Other, GW::Constants::SkillID::Jameis_Gaze},
         {GW::Constants::SkillID::Holy_Strike, GW::Constants::SkillID::Stonesoul_Strike},
-        {GW::Constants::SkillID::Symbol_of_Wrath, GW::Constants::SkillID::Kirins_Wrath},
 
         {GW::Constants::SkillID::Desecrate_Enchantments, GW::Constants::SkillID::Defile_Enchantments},
         {GW::Constants::SkillID::Shadow_Strike, GW::Constants::SkillID::Lifebane_Strike},
@@ -1013,13 +1010,22 @@ namespace {
                     } break;
                 }
                 if (settings.combine_overhead_numbers && !status->blocked) {
-                    // If a damage floater is already created, add together the amounts and destroy the old one, instead of creating a new floater for each hit
-                    if (const auto existing = GW::UI::GetChildFrame(GW::UI::GetFrameByLabel(L"Game"), 6, 0x1000000 + packet->agent_id)) {
-                        if (existing && existing->IsCreated()) {
-                            const auto context = (int*)GW::UI::GetFrameContext(existing);
-                            packet->amount += context[0x10];
-                            GW::UI::DestroyUIComponent(existing);
+                    // The client still owns the old floater while the replacement is being created.
+                    const auto floaters = GW::UI::GetChildFrame(GW::UI::GetFrameByLabel(L"Game"), 6);
+                    const auto floater_id = 0x1000000 + packet->agent_id;
+                    GW::UI::Frame* existing = nullptr;
+                    if (floaters) {
+                        for (auto& relation : floaters->relation.children) {
+                            const auto frame = relation.GetFrame();
+                            if (relation.child_offset_id == floater_id && frame && frame->IsCreated() && frame->IsVisible()) {
+                                existing = frame;
+                                break;
+                            }
                         }
+                    }
+                    if (const auto context = existing ? static_cast<int*>(GW::UI::GetFrameContext(existing)) : nullptr) {
+                        packet->amount += context[0x10];
+                        GW::UI::SetFrameVisible(existing, false);
                     }
                 }
             } break;
@@ -1043,48 +1049,6 @@ namespace {
             case GW::UI::UIMessage::kTradeSessionStart: {
                 need_to_hide_inventory_window_after_trade = GW::UI::GetFrameByLabel(L"Inventory") == nullptr;
             } break;
-        }
-    }
-
-    void CheckRemoveWindowBorder()
-    {
-        // @TODO: When frame is removed, the game "expands" to fill the space, but the UI is still offset as if its factoring in the for title bar. Intercept SetWindowPos on the game side instead of doing this???
-        const auto pref = GW::UI::GetPreference(GW::UI::NumberPreference::ScreenBorderless);
-        // Log::Log("Pref changed %d", pref);
-        if (remove_window_border_in_windowed_mode && pref == 0) {
-            const auto hwnd = GW::MemoryMgr::GetGWWindowHandle();
-            if (!hwnd) return;
-
-            auto remove_styles = (WS_CAPTION | WS_THICKFRAME | WS_MINIMIZEBOX | WS_MAXIMIZEBOX | WS_SYSMENU);
-            auto lStyle = GetWindowLong(hwnd, GWL_STYLE);
-
-            if (!lStyle) return;
-            if ((lStyle & remove_styles) != 0) {
-                lStyle &= ~remove_styles;
-                SetWindowLong(hwnd, GWL_STYLE, lStyle);
-            }
-
-            remove_styles = (WS_EX_DLGMODALFRAME | WS_EX_CLIENTEDGE | WS_EX_STATICEDGE);
-            lStyle = GetWindowLong(hwnd, GWL_EXSTYLE);
-            if ((lStyle & remove_styles) != 0) {
-                lStyle &= ~remove_styles;
-                // SetWindowLong(hwnd, GWL_EXSTYLE, lStyle);
-            }
-            // SetWindowLong(hwnd, GWL_EXSTYLE, lExStyle);
-
-            // SetWindowPos(hwnd, NULL, 0, 0, 0, 0, SWP_FRAMECHANGED | SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER | SWP_NOOWNERZORDER);
-
-            // Display close/restore/min buttons top right
-            GW::UI::SetFrameVisible(GW::UI::GetFrameByLabel(L"BtnMin"), true);
-            GW::UI::SetFrameVisible(GW::UI::GetFrameByLabel(L"BtnRestore"), false); // @TODO: Show this, but make it maximise the window on click instead
-            GW::UI::SetFrameVisible(GW::UI::GetFrameByLabel(L"BtnExit"), true);
-        }
-        // pref 0 = windowed; any other mode (borderless, fullscreen, etc.) hides window buttons if the user opted in
-        if (pref != 0) {
-            const bool visible = !settings.hide_window_buttons_in_fullscreen;
-            GW::UI::SetFrameVisible(GW::UI::GetFrameByLabel(L"BtnMin"), visible);
-            GW::UI::SetFrameVisible(GW::UI::GetFrameByLabel(L"BtnRestore"), visible);
-            GW::UI::SetFrameVisible(GW::UI::GetFrameByLabel(L"BtnExit"), visible);
         }
     }
 
@@ -1114,11 +1078,11 @@ namespace {
 
     void OnDialogButton(GW::UI::DialogButtonInfo* packet)
     {
-        if (settings.auto_open_locked_chest_with_key && wcscmp(packet->message, L"\x8101\x7F88\x10A\x8101\x13BE\x1") == 0) {
+        if (settings.auto_open_locked_chest_with_key && wcscmp(packet->message, GW::EncStrings::UseChestKey) == 0) {
             // Auto use key
             DialogModule::SendDialog(packet->dialog_id);
         }
-        if (settings.auto_open_locked_chest && wcscmp(packet->message, L"\x8101\x7f88\x010a\x8101\x730e\x1") == 0) {
+        if (settings.auto_open_locked_chest && wcscmp(packet->message, GW::EncStrings::UseChestLockpick) == 0) {
             // Auto use lockpick
             DialogModule::SendDialog(packet->dialog_id);
         }
@@ -1240,10 +1204,6 @@ namespace {
                 const auto packet = static_cast<GW::UI::UIPacket::kPartySearchInvite*>(wParam);
                 if (GW::PartyMgr::GetIsLeader()) GW::PartyMgr::InvitePlayer(GetPartySearchLeader(packet->source_party_search_id));
             } break;
-            case GW::UI::UIMessage::kPreferenceValueChanged: {
-                const auto packet = static_cast<GW::UI::UIPacket::kPreferenceValueChanged*>(wParam);
-                if (packet->preference_id == GW::UI::NumberPreference::ScreenBorderless) CheckRemoveWindowBorder();
-            } break;
             case GW::UI::UIMessage::kPartyDefeated: {
                 if (settings.auto_return_on_defeat && GW::PartyMgr::GetIsLeader()) GW::PartyMgr::ReturnToOutpost() || (Log::Warning("Failed to return to outpost"), true);
             } break;
@@ -1297,13 +1257,18 @@ namespace {
     {
         if (ImGui::Button("Open Advanced Audio Window")) {
             GW::GameThread::Enqueue([] {
-                GWCACompatibility::PlayerFlags(*GW::GetCharContext()) |= 0x8;
+                GW::GetCharContext()->player_flags |= 0x8;
                 GW::UI::Keypress(static_cast<GW::UI::ControlAction>(0x24));
-                GWCACompatibility::PlayerFlags(*GW::GetCharContext()) ^= 0x8;
+                GW::GetCharContext()->player_flags ^= 0x8;
             });
         }
     }
 } // namespace
+
+GameSettings::ProfessionIconSource GameSettings::GetProfessionIconSource()
+{
+    return settings.profession_icon_source;
+}
 
 bool GameSettings::GetSettingBool(const char* setting)
 {
@@ -1609,7 +1574,6 @@ void GameSettings::Initialize()
 
     constexpr GW::UI::UIMessage post_ui_messages[] = {
         GW::UI::UIMessage::kPartySearchInviteSent,
-        GW::UI::UIMessage::kPreferenceValueChanged,
         GW::UI::UIMessage::kMapLoaded,
         GW::UI::UIMessage::kTradeSessionStart,
         GW::UI::UIMessage::kShowCancelEnterMissionBtn,
@@ -1710,6 +1674,8 @@ void GameSettings::MessageOnPartyChange()
 void GameSettings::LoadSettings(SettingsDoc& doc, ToolboxIni* legacy)
 {
     ToolboxModule::LoadSettings(doc, legacy);
+    settings.recolor_name_tags = false;
+    settings.profession_icon_source = ProfessionIconSource::GuildWarsWiki;
     doc.GetStruct(Name(), settings);
 
     for (const auto& [key, chan] : channel_color_settings)
@@ -1941,10 +1907,6 @@ void GameSettings::DrawSettingsInternal()
         SetWindowTitle(settings.set_window_title_as_charname);
     }
 
-    if (ImGui::Checkbox("Hide minimize/restore/close buttons in borderless and fullscreen modes", &settings.hide_window_buttons_in_fullscreen)) {
-        GW::GameThread::Enqueue(CheckRemoveWindowBorder);
-    }
-
     ImGui::Checkbox("Show warning when earned faction reaches ", &settings.faction_warn_percent);
     ImGui::SameLine();
     ImGui::PushItemWidth(40.0f * ImGui::FontScale());
@@ -2003,6 +1965,13 @@ void GameSettings::DrawSettingsInternal()
     ImGui::Unindent();
     ImGui::NewLine();
     ImGui::Checkbox("Show 'You have N Lockpicks' on Locked Chest name tags", &settings.show_amount_of_lockpicks_under_locked_chest_nametag);
+    ImGui::TextUnformatted("Profession icons");
+    if (ImGui::RadioButton("Cached Wiki icons", settings.profession_icon_source == ProfessionIconSource::GuildWarsWiki))
+        settings.profession_icon_source = ProfessionIconSource::GuildWarsWiki;
+    ImGui::SameLine();
+    if (ImGui::RadioButton("Guild Wars Reforged", settings.profession_icon_source == ProfessionIconSource::GuildWarsReforged))
+        settings.profession_icon_source = ProfessionIconSource::GuildWarsReforged;
+    ImGui::ShowHelp("Missing or unreadable profession icons use Gw.dat. Your image files stay intact.");
     ImGui::Text("In-game name tag colors:");
     ImGui::ShowHelp("These set global name tag colors by category.\nTo set a custom color for a specific agent, see Minimap > Custom Agents > Text Color.");
     ImGui::Indent();
@@ -2459,8 +2428,27 @@ void GameSettings::OnAgentStartCast(GW::HookStatus*, GW::UI::UIMessage, void* wP
 // Redirect /wiki commands to go to useful pages
 void GameSettings::OnOpenWiki(GW::HookStatus* status, const GW::UI::UIMessage message_id, void* wParam, void*)
 {
-    const std::string url = TextUtils::ToLower(static_cast<char*>(wParam));
-    if (strstr(url.c_str(), "/wiki/main_page")) {
+    const std::string raw_url = static_cast<char*>(wParam);
+    const std::string url = TextUtils::ToLower(raw_url);
+    static const std::regex game_link_regex(R"(game_link(?:%3a|:)(\w+))", std::regex::icase);
+    std::smatch game_link_match;
+    if (std::regex_search(raw_url, game_link_match, game_link_regex)) {
+        // The wiki's Game_link redirect adds an rdfrom query that its load balancer rejects with 403.
+        status->blocked = true;
+        const std::string game_link_title = "Game_link:" + game_link_match[1].str();
+        Resources::Download(WikiTemplateUrlFromTitle(game_link_title), [message_id, game_link_title](const bool ok, const std::string& wikitext, void*) {
+            static const std::regex redirect_regex(R"(\[\[(?:ingame-help:)?([^\]|#]+))");
+            std::smatch redirect_match;
+            if (!ok || !std::regex_search(wikitext, redirect_match, redirect_regex)) {
+                Log::Error("Failed to find the wiki page for %s", game_link_title.c_str());
+                return;
+            }
+            GW::GameThread::Enqueue([message_id, resolved_url = WikiUrl(redirect_match[1].str())] {
+                SendUIMessage(message_id, (void*)resolved_url.c_str());
+            });
+        });
+    }
+    else if (strstr(url.c_str(), "/wiki/main_page")) {
         // Redirect /wiki to /wiki <current map name>
         status->blocked = true;
         const GW::AreaInfo* map = GW::Map::GetCurrentMapInfo();

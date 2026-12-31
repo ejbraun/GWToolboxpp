@@ -1,5 +1,6 @@
 #include "stdafx.h"
 
+#include <GWCA/Context/CharContext.h>
 #include <GWCA/Context/GameplayContext.h>
 #include <GWCA/Context/WorldContext.h>
 #include <GWCA/GameEntities/Agent.h>
@@ -112,7 +113,9 @@ namespace {
     bool GamePosToMissionMapScreenPos(const GW::GamePos& game_map_position, GW::Vec2f& screen_coords)
     {
         GW::Vec2f world_map_pos;
-        return WorldMapWidget::GamePosToWorldMap(game_map_position, world_map_pos) && WorldMapCoordsToMissionMapScreenPos(world_map_pos, screen_coords);
+        const auto char_context = GW::GetCharContext();
+        if (!char_context) return false;
+        return WorldMapWidget::GamePosToWorldMap(game_map_position, world_map_pos, (GW::Constants::MapID)0, char_context->observe_map_type) && WorldMapCoordsToMissionMapScreenPos(world_map_pos, screen_coords);
     }
 
     // Invert the game->screen basis so a screen click maps back to game coords.
@@ -131,8 +134,8 @@ namespace {
         valid = false;
 
         const auto* mm_ctx = GW::Map::GetMissionMapContext();
-        if (!mm_ctx || !mm_ctx->h003c) return;
-        const GW::Vec2f mm_pos = mm_ctx->h003c->player_mission_map_pos;
+        if (!mm_ctx || !mm_ctx->viewport) return;
+        const GW::Vec2f mm_pos = mm_ctx->viewport->player_mission_map_pos;
 
         float px, py;
         const auto* player = GW::Agents::GetControlledCharacter();
@@ -215,7 +218,7 @@ namespace {
         mission_map_zoom = gameplay_context->mission_map_zoom;
         mission_map_center_pos = mission_map_context->player_mission_map_pos;
         mission_map_last_click_location = mission_map_context->last_mouse_location;
-        current_pan_offset = mission_map_context->h003c->mission_map_pan_offset;
+        current_pan_offset = mission_map_context->viewport->mission_map_pan_offset;
         mission_map_screen_pos = GetMissionMapScreenCenterPos();
         return true;
     }
@@ -586,6 +589,15 @@ namespace {
 
     }
 
+    bool MissionPointToScreen(const GW::GamePos& point, ImVec2& out)
+    {
+        GW::Vec2f world, screen;
+        if (!WorldMapWidget::GamePosToWorldMap(point, world)) return false;
+        if (!WorldMapCoordsToMissionMapScreenPos(world, screen)) return false;
+        out = {screen.x, screen.y};
+        return true;
+    }
+
     void DrawWorldCoordRouteLines()
     {
         const auto& lines = Minimap::Instance().custom_renderer.GetLines();
@@ -593,12 +605,15 @@ namespace {
 
         auto* draw_list = ImGui::GetBackgroundDrawList();
         draw_list->PushClipRect({mission_map_top_left.x, mission_map_top_left.y}, {mission_map_bottom_right.x, mission_map_bottom_right.y}, true);
-        const float thickness = 1.5f * mission_map_scale.x;
         for (const auto& line : lines) {
             if (!(line->visible && line->world_coords && line->draw_on_mission_map)) continue;
             GW::Vec2f s1, s2;
             WorldMapCoordsToMissionMapScreenPos({line->p1.x, line->p1.y}, s1);
             WorldMapCoordsToMissionMapScreenPos({line->p2.x, line->p2.y}, s2);
+            const GW::Vec2f mid_world{(line->p1.x + line->p2.x) * 0.5f, (line->p1.y + line->p2.y) * 0.5f};
+            GW::GamePos mid_game;
+            if (!WorldMapWidget::WorldMapToGamePos(mid_world, mid_game)) continue;
+            const auto thickness = std::max(1.f, ShapeGeometry::ToPixels(line->width, MapOverlay::PixelsPerGwinch(mid_game, MissionPointToScreen)));
             draw_list->AddLine({s1.x, s1.y}, {s2.x, s2.y}, line->color, thickness);
         }
         draw_list->PopClipRect();
@@ -634,9 +649,7 @@ void MissionMapWidget::Draw(IDirect3DDevice9* dx_device)
     if (!overlay_callbacks.empty()) {
         auto* draw_list = ImGui::GetBackgroundDrawList();
         draw_list->PushClipRect({mission_map_top_left.x, mission_map_top_left.y}, {mission_map_bottom_right.x, mission_map_bottom_right.y}, true);
-        for (const auto cb : overlay_callbacks) {
-            cb(draw_list);
-        }
+        MapOverlay::Draw(overlay_callbacks, {draw_list, &WorldMapToScreen, GetPxPerWorldMapUnit()});
         draw_list->PopClipRect();
     }
 
@@ -815,8 +828,8 @@ void MissionMapWidget::AddContextMenuCallback(ContextMenuCallback cb) { context_
 void MissionMapWidget::RemoveContextMenuCallback(ContextMenuCallback cb) { std::erase(context_menu_callbacks, cb); }
 GW::Vec2f MissionMapWidget::GetContextMenuWorldMapPos() { return world_map_click_pos; }
 
-void MissionMapWidget::AddOverlayCallback(OverlayCallback cb) { overlay_callbacks.push_back(cb); }
-void MissionMapWidget::RemoveOverlayCallback(OverlayCallback cb) { std::erase(overlay_callbacks, cb); }
+void MissionMapWidget::AddOverlayCallback(OverlayCallback cb) { MapOverlay::Add(overlay_callbacks, cb); }
+void MissionMapWidget::RemoveOverlayCallback(OverlayCallback cb) { MapOverlay::Remove(overlay_callbacks, cb); }
 
 bool MissionMapWidget::WorldMapToScreen(const GW::Vec2f& world_map_pos, ImVec2& out)
 {

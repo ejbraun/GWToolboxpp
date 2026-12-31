@@ -6,7 +6,7 @@
 #include <map>
 #include <string>
 
-#include <glaze/glaze.hpp>
+#include <Utils/Json.h>
 
 class SettingsDoc {
 public:
@@ -14,7 +14,7 @@ public:
 
     // Single-file form. Missing file is an empty doc, not an error.
     bool LoadFile(const std::filesystem::path& path);
-    bool SaveFile(const std::filesystem::path& path) const;
+    bool SaveFile(const std::filesystem::path& path, bool known_changed = false) const;
 
     // Folder form: one prettified <section>.json per section. Missing folder is an empty doc.
     bool LoadFolder(const std::filesystem::path& folder);
@@ -22,6 +22,12 @@ public:
     bool SaveFolder() const { return SaveFolder(location_on_disk); }
 
     [[nodiscard]] bool Empty() const { return sections.empty(); }
+
+    // Merged features transfer raw sections between documents without a JSON round trip.
+    [[nodiscard]] const Section* FindSection(std::string_view section) const;
+    Section& GetOrCreateSection(std::string_view section);
+    bool GetStruct(std::string_view section, Section& out) const;
+    void SetStruct(std::string_view section, const Section& values);
 
     // Lenient whole-struct read: unknown keys ignored, missing keys keep current values.
     template <typename T>
@@ -31,23 +37,23 @@ public:
         if (!sec) {
             return false;
         }
-        const auto buffer = glz::write_json(*sec);
+        const auto buffer = glz::write<SizeOptimisedJson{}>(*sec);
         if (!buffer) {
             return false;
         }
-        return !glz::read<lenient_opts>(out, *buffer);
+        return !glz::read<lenient_json_opts>(out, *buffer);
     }
 
     // Merges the struct's keys into the section, preserving keys it doesn't own.
     template <typename T>
     void SetStruct(const std::string_view section, const T& value)
     {
-        const auto buffer = glz::write_json(value);
+        const auto buffer = glz::write<SizeOptimisedJson{}>(value);
         if (!buffer) {
             return;
         }
         Section staged;
-        if (glz::read_json(staged, *buffer)) {
+        if (glz::read<SizeOptimisedJson{}>(staged, *buffer)) {
             return;
         }
         auto& sec = GetOrCreateSection(section);
@@ -65,7 +71,7 @@ public:
             return false;
         }
         T staged{};
-        if (glz::read<lenient_opts>(staged, raw->str)) {
+        if (glz::read<lenient_json_opts>(staged, raw->str)) {
             return false;
         }
         out = std::move(staged);
@@ -75,7 +81,7 @@ public:
     template <typename T>
     void Set(const std::string_view section, const std::string_view key, const T& value)
     {
-        auto buffer = glz::write_json(value);
+        auto buffer = glz::write<SizeOptimisedJson{}>(value);
         if (!buffer) {
             return;
         }
@@ -90,12 +96,7 @@ public:
     std::filesystem::path location_on_disk;
 
 private:
-    static constexpr glz::opts lenient_opts{.error_on_unknown_keys = false};
-
-    [[nodiscard]] const Section* FindSection(std::string_view section) const;
     [[nodiscard]] const glz::raw_json* FindKey(std::string_view section, std::string_view key) const;
-    Section& GetOrCreateSection(std::string_view section);
-
     std::map<std::string, Section, std::less<>> sections;
 };
 

@@ -48,7 +48,14 @@ public:
     static void PingItem(GW::Item* item, uint32_t parts = 3);
     static void PingItem(uint32_t item_id, uint32_t parts = 3);
 
+    enum class ProfessionIconSource : int {
+        GuildWarsWiki,
+        GuildWarsReforged
+    };
+    static ProfessionIconSource GetProfessionIconSource();
+
     struct Settings {
+        ProfessionIconSource profession_icon_source = ProfessionIconSource::GuildWarsWiki;
         bool disable_skill_descriptions_in_outpost = false;
         bool disable_skill_descriptions_in_explorable = false;
 
@@ -148,7 +155,6 @@ public:
         bool block_vanquish_complete_popup = false;
 
         bool hide_dungeon_chest_popup = false;
-        bool hide_window_buttons_in_fullscreen = false;
         bool skip_entering_name_for_faction_donate = false;
         bool stop_screen_shake = false;
         bool disable_camera_smoothing = false;

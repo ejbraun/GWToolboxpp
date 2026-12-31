@@ -47,10 +47,15 @@ namespace GW {
         /* +h0004 */ uint32_t h0004;            // always 2 ?
         /* +h0008 */ void* model_handle;            // Ptr PlayerModelFile?
         /* +h000C */ uint32_t h000C;            // 
-        /* +h0010 */ ItemData* left_hand_ptr;   // Ptr Bow, Hammer, Focus, Daggers, Scythe
-        /* +h0014 */ ItemData* right_hand_ptr;  // Ptr Sword, Spear, Staff, Daggers, Axe, Zepter, Bundle
-        /* +h0018 */ uint32_t h0018;            // 
-        /* +h001C */ ItemData* shield_ptr;      // Ptr Shield
+        union {
+            uint32_t link_model_handles[4];
+            struct {
+                /* +h0010 */ ItemData* left_hand_ptr;   // Ptr Bow, Hammer, Focus, Daggers, Scythe
+                /* +h0014 */ ItemData* right_hand_ptr;  // Ptr Sword, Spear, Staff, Daggers, Axe, Zepter, Bundle
+                /* +h0018 */ uint32_t h0018;            //
+                /* +h001C */ ItemData* shield_ptr;      // Ptr Shield
+            };
+        };
         /* +h0020 */ uint8_t left_hand_map;     // Weapon1     None = 9, Bow = 0, Hammer = 0, Focus = 1, Daggers = 0, Scythe = 0
         /* +h0021 */ uint8_t right_hand_map;    // Weapon2     None = 9, Sword = 0, Spear = 0, Staff = 0, Daggers = 0, Axe = 0, Zepter = 0, Bundle
         /* +h0022 */ uint8_t head_map;          // Head        None = 9, Headpiece Ele = 4
@@ -185,7 +190,7 @@ namespace GW {
         /* +h0054 */ float rotation_sin; // sine of rotation
         /* +h0058 */ NameTagFlags name_properties; // Bitmap basically telling what the agent is
         /* +h005C */ uint32_t ground;
-        /* +h0060 */ uint32_t h0060;
+        /* +h0060 */ union { uint32_t h0060; uint32_t model_handle; };
         /* +h0064 */ Vec3f terrain_normal;
         /* +h0070 */ uint8_t  h0070[4];
         union {
@@ -336,10 +341,10 @@ namespace GW {
         inline bool GetIsBeingObserved()   const { return (type_map & 0x400000) != 0; }
 
         // Modelstates.
-        inline bool GetIsKnockedDown()     const { return model_state == 1104; }
-        inline bool GetIsMoving()          const { return model_state == 12 || model_state == 76 || model_state == 204; }
+        inline bool GetIsKnockedDown()     const { return (model_state & 0x10) != 0; }
+        inline bool GetIsMoving()          const { return (model_state & 0x8) != 0; }
         inline bool GetIsAttacking()       const { return model_state == 96 || model_state == 1088 || model_state == 1120; }
-        inline bool GetIsCasting()         const { return model_state == 65 || model_state == 581; }
+        inline bool GetIsCasting()         const { return (model_state & 0x1) != 0; }
         inline bool GetIsIdle()            const { return model_state == 68 || model_state == 64 || model_state == 100; }
 
         // Composite bool, sometimes agents can be dead but have hp (e.g. packets are received in wrong order)

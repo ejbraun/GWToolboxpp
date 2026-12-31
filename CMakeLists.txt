@@ -8,9 +8,8 @@ project(gwtoolbox)
 
 set(GWTOOLBOXEXE_VERSION "4.8")
 set(GWTOOLBOXEXE_MODULE_VERSION "4,8,0,0") # used for exe module info. See GWToolbox/GWToolbox.rc
-set(GWTOOLBOXDLL_VERSION "8.33")
+set(GWTOOLBOXDLL_VERSION "8.36")
 set(GWTOOLBOXDLL_VERSION_BETA "") # can be anything. Marks beta version if not empty.
-set(GWTOOLBOX_MODULE_VERSION "8,33,0,0") # used for Dll module info. See GWToolboxdll/GWToolbox.rc
 include(cmake/fork_versions.cmake)
 
 
@@ -69,7 +68,7 @@ add_compile_definitions(
 
     "GWTOOLBOXEXE_VERSION=\"${GWTOOLBOXEXE_VERSION}\""
     "GWTOOLBOXEXE_MODULE_VERSION=${GWTOOLBOXEXE_MODULE_VERSION}"
-    "GWTOOLBOXDLL_VERSION=\"${GWTOOLBOXDLL_VERSION}\""
+    "GWTOOLBOXDLL_VERSION=\"${GWTOOLBOX_FORK_DISPLAY_VERSION}\""
     "GWTOOLBOXDLL_VERSION_BETA=\"${GWTOOLBOXDLL_VERSION_BETA}\""
     "GWTOOLBOX_MODULE_VERSION=${GWTOOLBOX_MODULE_VERSION}"
     )

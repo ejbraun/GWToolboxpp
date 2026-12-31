@@ -82,6 +82,8 @@ namespace GW {
             constexpr int LunarRooster = 29434;
             constexpr int LunarDog = 29435;
             constexpr int ConsEssence = 24859;
+            constexpr int ConsTrifecta = 38619;
+            constexpr int ConsEmpoweringFeast = 38618;
             constexpr int ConsArmor = 24860;
             constexpr int ConsGrail = 24861;
             constexpr int ResScrolls = 26501;

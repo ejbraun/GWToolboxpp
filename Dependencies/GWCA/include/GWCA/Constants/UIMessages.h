@@ -34,7 +34,12 @@ namespace GW {
 		enum class StringPreference : uint32_t;
 		enum class EnumPreference : uint32_t;
 		enum class UiProfileSetting : uint32_t;
-		struct CompassPoint;
+		struct CompassPoint {
+			CompassPoint() : x(0), y(0) {}
+			CompassPoint(int _x, int _y) : x(_x), y(_y) {}
+			int x;
+			int y;
+		};
 
 		enum class UIMessage : uint32_t {
 			kNone = 0x0,                             // 0x0
@@ -166,10 +171,10 @@ namespace GW {
 			kChangeTarget,                           // 0x10000020, wparam = UIPacket::kChangeTarget*
 			kMessage_0x10000021,                     // 0x10000021
 			kMessage_0x10000022,                     // 0x10000022
-			kMessage_0x10000023,                     // 0x10000023
+			kAgentSkillCancelled,                     // 0x10000023
 			kAgentSkillActivated,                    // 0x10000024, kAgentSkillPacket
 			kAgentSkillActivatedInstantly,           // 0x10000025, kAgentSkillPacket
-			kAgentSkillCancelled,                    // 0x10000026, kAgentSkillPacket
+			kAgentSkillInterrupted,                    // 0x10000026, kAgentSkillPacket
 			kAgentSkillStartedCast,                  // 0x10000027, wparam = UIPacket::kAgentStartCasting*
 			kMessage_0x10000028,                     // 0x10000028
 			kShowMapEntryMessage,                    // 0x10000029, wparam = { wchar_t* title, wchar_t* subtitle }
@@ -290,7 +295,7 @@ namespace GW {
 			kDialogueMessageUpdated,                 // 0x1000009c
 			kLogout,                                 // 0x1000009d, wparam = { bool unknown, bool character_select }
 			kCompassDraw,                            // 0x1000009e, wparam = UIPacket::kCompassDraw*
-			kMessage_0x1000009f,                     // 0x1000009f
+			kCompassPing,                     // 0x1000009f
 			kMessage_0x100000a0,                     // 0x100000a0
 			kMessage_0x100000a1,                     // 0x100000a1
 			kOnScreenMessage,                        // 0x100000a2, wparam = wchar_** encoded_string
@@ -406,6 +411,8 @@ namespace GW {
 			kMessage_0x10000110,                     // 0x10000110
 			kMapChange,                              // 0x10000111, wparam = map id
 			kMessage_0x10000112,                     // 0x10000112
+			// The comments below retain 4.8.5.0 numbering. The native client inserted three events.
+			kAttribBtnRelated,
 			kMessage_0x10000113,                     // 0x10000113
 			kMessage_0x10000114,                     // 0x10000114
 			kCalledTargetChange,                     // 0x10000115, wparam = { player_number, target_id }
@@ -458,6 +465,7 @@ namespace GW {
 			kPreBuildLoginScene,                     // 0x10000144, Called with no args right before login scene is drawn
 			kMessage_0x10000145,                     // 0x10000145
 			kMessage_0x10000146,                     // 0x10000146
+			kProximityInteractionRelated_1,
 			kMessage_0x10000147,                     // 0x10000147
 			kMessage_0x10000148,                     // 0x10000148
 			kMessage_0x10000149,                     // 0x10000149
@@ -514,6 +522,7 @@ namespace GW {
 			kMessage_0x10000178_3,                   // 0x1000017c, added to GW 2026-02-26
 			kDestroyUIPositionOverlay,               // 0x1000017d
 			kEnableUIPositionOverlay,                // 0x1000017e, wparam = uint32_t enable
+			kProximityInteractionRelated_2,
 			kMessage_0x1000017b,                     // 0x1000017f
 			kGuildHall,                              // 0x10000180, wparam = gh key (uint32_t[4])
 			kMessage_0x1000017d,                     // 0x10000181
@@ -627,7 +636,10 @@ namespace GW {
 			kChatLinkClicked = 0x30000000 | 0x25     // 0x30000025, wparam = UIPacket::kChatLinkClicked. Triggered when the player clicks an <a> link in chat, e.g. build code
 		};
 
-		static_assert(GW::UI::UIMessage::kOpenTemplate == (GW::UI::UIMessage)0x100001ce);
+		static_assert(static_cast<uint32_t>(UIMessage::kAttribBtnRelated) == 0x10000113);
+		static_assert(static_cast<uint32_t>(UIMessage::kProximityInteractionRelated_1) == 0x10000148);
+		static_assert(static_cast<uint32_t>(UIMessage::kProximityInteractionRelated_2) == 0x10000181);
+		static_assert(static_cast<uint32_t>(UIMessage::kOpenTemplate) == 0x100001d1);
 
 		namespace UIPacket {
 			struct kUIFeatureChanged {
@@ -815,7 +827,7 @@ namespace GW {
 				uint32_t agent_id;
 				Constants::SkillID skill_id;
 				float duration;
-				uint32_t h000c;
+				float activation;
 			};
 			struct kPreStartSalvage {
 				uint32_t item_id;
@@ -976,6 +988,11 @@ namespace GW {
 				uint32_t session_id;
 				uint32_t number_of_points;
 				CompassPoint* points;
+			};
+			struct kCompassPing {
+				CompassPoint point;
+				uint32_t color;
+				bool muted;
 			};
 			struct kObjectiveAdd {
 				uint32_t objective_id;

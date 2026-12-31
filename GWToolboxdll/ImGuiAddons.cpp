@@ -3,9 +3,158 @@
 
 #include <ImGuiAddons.h>
 #include <string>
+#include <cfloat>
 #include <Keys.h>
+#include <GWCA/Constants/Maps.h>
+#include <GWCA/GameEntities/Map.h>
+#include <GWCA/Managers/MapMgr.h>
+#include <Modules/Resources.h>
+#include <Utils/EncString.h>
+#include <Utils/ToolboxUtils.h>
 
 namespace {
+    ImGuiID armed_reset = 0;
+
+    template <typename Slider, typename Reset>
+    bool SliderWithResetButton(const char* label, const bool at_default, const char* default_text, const ImGuiSliderFlags flags, Slider slider, Reset reset)
+    {
+        ImGui::PushID(label);
+        const auto& style = ImGui::GetStyle();
+        const auto button_width = ImGui::GetFrameHeight();
+        ImGui::SetNextItemWidth(std::max(1.f, ImGui::CalcItemWidth() - button_width - style.ItemInnerSpacing.x));
+        auto changed = slider("##value");
+        ImGui::SameLine(0.f, style.ItemInnerSpacing.x);
+        const auto button_id = ImGui::GetID("##reset");
+        const auto armed = armed_reset == button_id && !at_default;
+        ImGui::BeginDisabled(at_default);
+        if (ImGui::Button(armed ? ICON_FA_EXCLAMATION "##reset" : ICON_FA_UNDO "##reset", {button_width, 0.f})) {
+            if (armed || (flags & ImGuiSliderFlags_NoResetConfirm)) {
+                reset();
+                changed = true;
+                armed_reset = 0;
+            }
+            else {
+                armed_reset = button_id;
+            }
+        }
+        ImGui::EndDisabled();
+        const auto hovered = ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled);
+        if (armed_reset == button_id && !hovered) armed_reset = 0;
+        if (hovered) ImGui::SetTooltip(armed_reset == button_id ? "Click again to confirm reset to %s" : "Reset to %s", default_text);
+        if (const auto label_end = ImGui::FindRenderedTextEnd(label); label_end != label) {
+            ImGui::SameLine(0.f, style.ItemInnerSpacing.x);
+            ImGui::TextUnformatted(label, label_end);
+        }
+        ImGui::PopID();
+        return changed;
+    }
+
+    std::string MapPickerLabel(const uint32_t map_id)
+    {
+        const auto id = static_cast<GW::Constants::MapID>(map_id);
+        const auto* area = map_id && map_id < static_cast<uint32_t>(GW::Constants::MapID::Count) ? GW::Map::GetMapInfo(id) : nullptr;
+        const auto name = area && area->name_id ? Resources::GetMapName(id)->string() : std::string();
+        return name.empty() ? std::format("Map {}", map_id) : std::format("{} ({})", name, map_id);
+    }
+
+    bool DrawMapPicker(const char* label, std::vector<uint32_t>& selected, const bool multi_select, const ImGui::MapPickerOptions& options)
+    {
+        std::string preview;
+        if (selected.empty() || (!multi_select && selected.front() == 0))
+            preview = multi_select ? options.any_label ? options.any_label : "None" : options.preview_label ? options.preview_label : options.none_label ? options.none_label : "Select map...";
+        else
+            preview = selected.size() == 1 ? MapPickerLabel(selected.front()) : std::format("{} maps selected", selected.size());
+        ImGui::SetNextWindowSizeConstraints(ImVec2(300.f * ImGui::FontScale(), 0), ImVec2(FLT_MAX, FLT_MAX));
+        if (!ImGui::BeginCombo(label, preview.c_str(), ImGuiComboFlags_HeightLarge))
+            return false;
+
+        static ImGuiTextFilter search;
+        const auto appearing = ImGui::IsWindowAppearing();
+        if (appearing) {
+            search.Clear();
+            ImGui::SetKeyboardFocusHere();
+        }
+        ImGui::SetNextItemWidth(-1.f);
+        const auto search_changed = ImGui::InputTextWithHint("##search", "Search name or ID", search.InputBuf, IM_ARRAYSIZE(search.InputBuf));
+        search.Build();
+        ImGui::Separator();
+
+        auto changed = false;
+        if (multi_select && ImGui::Button("Clear selection") && !selected.empty()) {
+            selected.clear();
+            changed = true;
+        }
+
+        std::vector<std::pair<uint32_t, std::string>> maps;
+        for (auto i = 1u; i < static_cast<uint32_t>(GW::Constants::MapID::Count); ++i) {
+            const auto map_id = static_cast<GW::Constants::MapID>(i);
+            const auto* area = GW::Map::GetMapInfo(map_id);
+            if (!options.include_unavailable_maps && (!area || !area->name_id || GW::Map::IsExcludedMapInfo(area)
+                || area->type == GW::RegionType::Unknown || area->type == GW::RegionType::DevRegion))
+                continue;
+            if (options.filter && !options.filter(map_id))
+                continue;
+            maps.emplace_back(i, MapPickerLabel(i));
+        }
+        if (multi_select) {
+            for (const auto map_id : selected) {
+                if (std::ranges::none_of(maps, [map_id](const auto& map) { return map.first == map_id; }))
+                    maps.emplace_back(map_id, std::format("{} (unavailable)", MapPickerLabel(map_id)));
+            }
+        }
+        std::ranges::sort(maps, [](const auto& lhs, const auto& rhs) {
+            return lhs.second == rhs.second ? lhs.first < rhs.first : lhs.second < rhs.second;
+        });
+
+        if (ImGui::BeginChild("##maps", ImVec2(0, ImGui::GetTextLineHeightWithSpacing() * 12))) {
+            if (appearing || search_changed)
+                ImGui::SetScrollY(0);
+            auto matches = 0;
+            if (!multi_select && options.none_label) {
+                const auto none_label = std::format("{} (0)", options.none_label);
+                if (search.PassFilter(none_label.c_str())) {
+                    ++matches;
+                    if (ImGui::Selectable(none_label.c_str(), selected.empty() || selected.front() == 0, ImGuiSelectableFlags_NoAutoClosePopups)) {
+                        changed = !selected.empty() && selected.front() != 0;
+                        selected.assign(1, 0);
+                        ImGui::CloseCurrentPopup();
+                    }
+                }
+            }
+            if (multi_select && options.any_label && search.PassFilter(options.any_label)) {
+                ++matches;
+                if (ImGui::Selectable(options.any_label, selected.empty(), ImGuiSelectableFlags_NoAutoClosePopups)) {
+                    changed = !selected.empty();
+                    selected.clear();
+                }
+            }
+            for (const auto& [map_id, map_label] : maps) {
+                if (!search.PassFilter(map_label.c_str()))
+                    continue;
+                ++matches;
+                const auto is_selected = std::ranges::contains(selected, map_id);
+                ImGui::PushID(static_cast<int>(map_id));
+                if (ImGui::Selectable(map_label.c_str(), is_selected, ImGuiSelectableFlags_NoAutoClosePopups)) {
+                    if (!multi_select) {
+                        selected.assign(1, map_id);
+                        ImGui::CloseCurrentPopup();
+                    }
+                    else if (is_selected)
+                        std::erase(selected, map_id);
+                    else
+                        selected.push_back(map_id);
+                    changed |= multi_select || !is_selected;
+                }
+                ImGui::PopID();
+            }
+            if (!matches)
+                ImGui::TextDisabled("No matching maps");
+        }
+        ImGui::EndChild();
+        ImGui::EndCombo();
+        return changed;
+    }
+
     // Renders text rotated clockwise by angle_rad around center on draw list dl.
     void RenderTextRotated(ImDrawList* dl, ImVec2 center, ImU32 col, const char* text, float angle_rad)
     {
@@ -77,6 +226,71 @@ namespace ImGui {
         const bool changed = InputText(label, buf.data(), max_length + 1, flags, callback, user_data);
         buf.resize(strnlen(buf.data(), max_length));
         return changed;
+    }
+
+    bool InputTextMultiline(const char* label, std::string& buf, size_t max_length, const ImVec2& size, ImGuiInputTextFlags flags, ImGuiInputTextCallback callback, void* user_data)
+    {
+        buf.resize(max_length, '\0');
+        const bool changed = InputTextMultiline(label, buf.data(), max_length + 1, size, flags, callback, user_data);
+        buf.resize(strnlen(buf.data(), max_length));
+        return changed;
+    }
+
+    bool MultiSelectCombo(const char* label, uint32_t* selected, std::span<const char* const> items)
+    {
+        const auto count = std::min(items.size(), size_t{32});
+        std::string preview;
+        for (size_t i = 0; i < count; ++i) {
+            if (!(*selected & (1u << i))) continue;
+            if (!preview.empty()) preview += ", ";
+            preview += items[i];
+        }
+        if (preview.empty()) preview = "None";
+
+        bool changed = false;
+        if (BeginCombo(label, preview.c_str())) {
+            for (size_t i = 0; i < count; ++i) {
+                const auto bit = 1u << i;
+                if (Selectable(items[i], (*selected & bit) != 0, ImGuiSelectableFlags_NoAutoClosePopups)) {
+                    *selected ^= bit;
+                    changed = true;
+                }
+            }
+            EndCombo();
+        }
+        return changed;
+    }
+
+    bool MapPicker(const char* label, uint32_t* selected, const MapPickerOptions& options)
+    {
+        std::vector<uint32_t> maps{*selected};
+        if (!DrawMapPicker(label, maps, false, options))
+            return false;
+        *selected = maps.front();
+        return true;
+    }
+
+    bool MapPicker(const char* label, GW::Constants::MapID* selected, const MapPickerOptions& options)
+    {
+        auto map_id = static_cast<uint32_t>(*selected);
+        if (!MapPicker(label, &map_id, options))
+            return false;
+        *selected = static_cast<GW::Constants::MapID>(map_id);
+        return true;
+    }
+
+    bool MapPicker(const char* label, int* selected, const MapPickerOptions& options)
+    {
+        auto map_id = static_cast<uint32_t>(*selected);
+        if (!MapPicker(label, &map_id, options))
+            return false;
+        *selected = static_cast<int>(map_id);
+        return true;
+    }
+
+    bool MapPicker(const char* label, std::vector<uint32_t>* selected, const MapPickerOptions& options)
+    {
+        return DrawMapPicker(label, *selected, true, options);
     }
 
     void SetTooltip(std::function<void()> tooltip_callback)
@@ -191,6 +405,33 @@ namespace ImGui {
     }
 
 
+    bool SliderFloatWithDefault(const char* label, float* v, const float v_min, const float v_max, const float default_value, const char* format, const ImGuiSliderFlags flags)
+    {
+        char default_text[64];
+        ImFormatString(default_text, sizeof(default_text), format, default_value);
+        return SliderWithResetButton(label, *v == default_value, default_text, flags, [&](const char* id) { return SliderFloat(id, v, v_min, v_max, format, flags & ~ImGuiSliderFlags_NoResetConfirm); }, [&] { *v = default_value; });
+    }
+
+    bool SliderIntWithDefault(const char* label, int* v, const int v_min, const int v_max, const int default_value, const char* format, const ImGuiSliderFlags flags)
+    {
+        char default_text[64];
+        ImFormatString(default_text, sizeof(default_text), format, default_value);
+        return SliderWithResetButton(label, *v == default_value, default_text, flags, [&](const char* id) { return SliderInt(id, v, v_min, v_max, format, flags & ~ImGuiSliderFlags_NoResetConfirm); }, [&] { *v = default_value; });
+    }
+
+    bool SliderPercentWithDefault(const char* label, float* v, const float v_min, const float v_max, const float default_value, const ImGuiSliderFlags flags)
+    {
+        char default_text[64];
+        ImFormatString(default_text, sizeof(default_text), "%.0f %%", default_value * 100.f);
+        const auto slider = [&](const char* id) {
+            auto percent = *v * 100.f;
+            if (!SliderFloat(id, &percent, v_min * 100.f, v_max * 100.f, "%.0f %%", flags & ~ImGuiSliderFlags_NoResetConfirm)) return false;
+            *v = percent * .01f;
+            return true;
+        };
+        return SliderWithResetButton(label, *v == default_value, default_text, flags, slider, [&] { *v = default_value; });
+    }
+
     void ShowHelp(const char* help)
     {
         SameLine();
@@ -205,6 +446,13 @@ namespace ImGui {
         const bool result = Checkbox(label, v);
         ShowHelp(help_text);
         return result;
+    }
+
+    void TextColoredUnformatted(const ImVec4& col, const char* text)
+    {
+        ImGui::PushStyleColor(ImGuiCol_Text, col);
+        TextUnformatted(text);
+        ImGui::PopStyleColor();
     }
 
     void TextShadowed(const char* label, const ImVec2 offset, const ImVec4& shadow_color)
@@ -260,28 +508,25 @@ namespace ImGui {
             }
             return;
         }
-        static bool was_enter_down = true, was_escape_down = true;
+        static double appeared_at = 0.0;
         if (ImGui::IsWindowAppearing()) {
-            was_enter_down = ImGui::IsKeyDown(ImGuiKey_Enter);
-            was_escape_down = ImGui::IsKeyDown(ImGuiKey_Escape);
+            appeared_at = ImGui::GetTime();
         }
-        bool is_enter_down = ImGui::IsKeyDown(ImGuiKey_Enter);
-        bool is_escape_down = ImGui::IsKeyDown(ImGuiKey_Escape);
+        // The Enter that sent a chat command can reach ImGui after the dialog it opened.
+        const auto accepts_keys = ImGui::GetTime() - appeared_at > 0.25;
         ImGui::TextUnformatted(imguiaddons_confirm_dialog_message.c_str());
 
-        if (ImGui::Button("Yes", ImVec2(120, 0)) || (!was_enter_down && is_enter_down)) {
+        if (ImGui::Button("Yes", ImVec2(120, 0)) || (accepts_keys && ImGui::IsKeyPressed(ImGuiKey_Enter, false))) {
             ImGui::CloseCurrentPopup();
             imguiaddons_confirm_dialog_callback(true, imguiaddons_confirm_dialog_wparam);
             imguiaddons_confirm_dialog_callback = nullptr;
         }
         ImGui::SameLine();
-        if (ImGui::Button("No", ImVec2(120, 0)) || (!was_escape_down && is_escape_down)) {
+        if (ImGui::Button("No", ImVec2(120, 0)) || (accepts_keys && ImGui::IsKeyPressed(ImGuiKey_Escape, false))) {
             ImGui::CloseCurrentPopup();
             imguiaddons_confirm_dialog_callback(false, imguiaddons_confirm_dialog_wparam);
             imguiaddons_confirm_dialog_callback = nullptr;
         }
-        was_escape_down = is_escape_down;
-        was_enter_down = is_enter_down;
         ImGui::EndPopup();
     }
 
@@ -623,6 +868,47 @@ namespace ImGui {
         return true;
     }
 
+    bool GetOpaqueContentUv(ImTextureID user_texture_id, ImVec2* uv0_out, ImVec2* uv1_out)
+    {
+        if (!user_texture_id)
+            return false;
+        const auto texture = static_cast<IDirect3DTexture9*>(user_texture_id);
+        D3DSURFACE_DESC desc;
+        if (FAILED(texture->GetLevelDesc(0, &desc)) || !desc.Width || !desc.Height)
+            return false;
+        if (desc.Format != D3DFMT_A8R8G8B8 && desc.Format != D3DFMT_A8B8G8R8)
+            return false; // no alpha in the top byte
+        D3DLOCKED_RECT locked;
+        if (FAILED(texture->LockRect(0, &locked, nullptr, D3DLOCK_READONLY)) || !locked.pBits)
+            return false;
+        constexpr uint8_t alpha_threshold = 16;
+        UINT min_x = desc.Width, min_y = desc.Height, max_x = 0, max_y = 0;
+        for (UINT y = 0; y < desc.Height; y++) {
+            const auto row = reinterpret_cast<const uint32_t*>(static_cast<const uint8_t*>(locked.pBits) + static_cast<size_t>(y) * locked.Pitch);
+            for (UINT x = 0; x < desc.Width; x++) {
+                if ((row[x] >> 24) <= alpha_threshold)
+                    continue;
+                min_x = std::min(min_x, x);
+                max_x = std::max(max_x, x);
+                min_y = std::min(min_y, y);
+                max_y = std::max(max_y, y);
+            }
+        }
+        texture->UnlockRect(0);
+        if (min_x > max_x || min_y > max_y)
+            return false; // fully transparent
+
+        const float w = static_cast<float>(desc.Width);
+        const float h = static_cast<float>(desc.Height);
+        const float side = static_cast<float>(std::max(max_x + 1 - min_x, max_y + 1 - min_y));
+        // Square centered on the content, shifted back inside the texture if it overhangs.
+        const float x0 = std::clamp((min_x + max_x + 1 - side) * 0.5f, 0.f, std::max(0.f, w - side));
+        const float y0 = std::clamp((min_y + max_y + 1 - side) * 0.5f, 0.f, std::max(0.f, h - side));
+        *uv0_out = {x0 / w, y0 / h};
+        *uv1_out = {std::min(x0 + side, w) / w, std::min(y0 + side, h) / h};
+        return true;
+    }
+
     void ImageCropped(ImTextureID user_texture_id, const ImVec2& size)
     {
         Image(user_texture_id, size, {0, 0}, CalculateUvCrop(user_texture_id, size));
@@ -633,8 +919,8 @@ namespace ImGui {
 
         const auto container_ratio = size_of_container.x / size_of_container.y;
 
-        ImVec2 image_size;  // Final image size
-        ImVec2 offset = { 0.0f, 0.0f };  // Offset for centering the image
+        ImVec2 image_size;
+        ImVec2 offset = { 0.0f, 0.0f };
 
         if (texture_ratio > container_ratio) {
             image_size.x = size_of_container.x;
@@ -649,7 +935,7 @@ namespace ImGui {
 
         ImVec2 current_cursor_pos = ImGui::GetCursorPos();
         ImGui::SetCursorPos(ImVec2(current_cursor_pos.x + offset.x, current_cursor_pos.y + offset.y));
-        ImGui::Image(user_texture_id, image_size);        // Render the image
+        ImGui::Image(user_texture_id, image_size);
     }
 
     bool ImageButton(ImTextureID user_texture_id, const ImVec2& image_size, const ImVec2& uv0, const ImVec2& uv1, int, const ImVec4& bg_col, const ImVec4& tint_col) {
@@ -878,7 +1164,7 @@ namespace ImGui {
             PopID();
         }
 
-        PopStyleVar(); // ItemSpacing
+        PopStyleVar();
 
         TableSetColumnIndex(1);
         return true;
@@ -889,4 +1175,30 @@ namespace ImGui {
         EndTable();
     }
 
+}
+
+namespace ImGui {
+    void HandleTableRowClick(TableRowSelection& selection, const uint64_t id, const std::vector<uint64_t>& visible_ids)
+    {
+        const auto& io = GetIO();
+        const auto anchor = std::ranges::find(visible_ids, selection.anchor);
+        const auto clicked = std::ranges::find(visible_ids, id);
+        if (io.KeyShift && anchor != visible_ids.end() && clicked != visible_ids.end()) {
+            if (!io.KeyCtrl) selection.ids.clear();
+            const auto [first, last] = std::minmax(anchor, clicked);
+            for (auto it = first; it != std::next(last); ++it) selection.ids.insert(*it);
+            return;
+        }
+        if (io.KeyCtrl) {
+            if (!selection.ids.erase(id)) selection.ids.insert(id);
+        }
+        else if (selection.ids.contains(id)) {
+            selection.ids.erase(id);
+        }
+        else {
+            selection.ids.clear();
+            selection.ids.insert(id);
+        }
+        selection.anchor = id;
+    }
 }

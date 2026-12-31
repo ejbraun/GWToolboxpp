@@ -40,6 +40,8 @@ namespace GWArmory {
 
     bool use_global_color;
     std::array<GW::DyeColor, 4> global_dyes = {};
+    char search_buffer[128] = {};
+    std::string search_term;
 
     constexpr size_t costume_count = 0x17;
     struct CostumeData {
@@ -478,26 +480,25 @@ namespace GWArmory {
         if (!me) return nullptr;
         size_t armor_cnt = 0;
         const auto armors = GetArmorsPerProfession((GW::Constants::Profession)me->primary, &armor_cnt);
-        const auto lower_name = TextUtils::ToLower(item_name.data());
         for (size_t i = 0; i < armor_cnt && armors; i++) {
             const auto& armor = armors[i];
-            if (TextUtils::ToLower(armor.label) == lower_name) return &armor;
+            if (TextUtils::Stricmp(armor.label, item_name) == 0) return &armor;
         }
         for (size_t i = 0; i < _countof(costumes); i++) {
             const auto& armor = costumes[i];
-            if (TextUtils::ToLower(armor.label) == lower_name) return &armor;
+            if (TextUtils::Stricmp(armor.label, item_name) == 0) return &armor;
         }
         for (size_t i = 0; i < _countof(costume_heads); i++) {
             const auto& armor = costume_heads[i];
-            if (TextUtils::ToLower(armor.label) == lower_name) return &armor;
+            if (TextUtils::Stricmp(armor.label, item_name) == 0) return &armor;
         }
         for (size_t i = 0; i < _countof(weapons); i++) {
             const auto& weapon = weapons[i];
-            if (TextUtils::ToLower(weapon.label) == lower_name) return &weapon;
+            if (TextUtils::Stricmp(weapon.label, item_name) == 0) return &weapon;
         }
         for (size_t i = 0; i < _countof(unequipped_armors); i++) {
             const auto& armor = unequipped_armors[i];
-            if (TextUtils::ToLower(armor.label) == lower_name) return &armor;
+            if (TextUtils::Stricmp(armor.label, item_name) == 0) return &armor;
         }
         return nullptr;
     }
@@ -524,6 +525,8 @@ namespace GWArmory {
                 if (!IsEquipmentSlotSupportedByArmory(slot))
                     continue;
                 if (c != Campaign::BonusMissionPack && armor.campaign != c)
+                    continue;
+                if (!search_term.empty() && TextUtils::ToLower(armor.label).find(search_term) == std::string::npos)
                     continue;
                 ASSERT(slot != ItemSlot::Unknown);
                 const auto piece = &drawn_pieces[slot];
@@ -686,8 +689,8 @@ namespace GWArmory {
     // Draw() each frame to decide whether to show the missing-data warning at the top of the window.
     bool armor_icon_missing = false;
 
-    IDirect3DTexture9** GetArmorPieceImage(uint32_t model_file_id, uint32_t interaction, uint32_t dyes = 0, bool* failed_out = nullptr) {
-        IDirect3DTexture9** result = Resources::GetItemImage(model_file_id, interaction, dyes, GetIsFemale(), failed_out);
+    GwTexture GetArmorPieceImage(uint32_t model_file_id, uint32_t interaction, uint32_t dyes = 0, bool* failed_out = nullptr) {
+        const auto result = Resources::GetItemImage(model_file_id, interaction, dyes, GetIsFemale(), failed_out);
         if (!*result)
             armor_icon_missing = true; // a shown piece has no icon (yet) - flag for the warning
         return result;
@@ -759,6 +762,11 @@ namespace GWArmory {
         const auto player_piece = &imgui_armor_pieces[slot];
         bool value_changed = false;
 
+        if (!search_term.empty() && state->pieces.empty()) {
+            ImGui::PopID();
+            return false;
+        }
+
         const float scale = ImGui::FontScale();
 
         ImGui::Separator();
@@ -828,15 +836,11 @@ namespace GWArmory {
 #if 0
         static Armor debug_piece("Debug Piece", 0, Profession::None, ItemType::Unknown, Campaign::Core, 0, 0);
         if (ImGui::CollapsingHeader("Debug Item")) {
-            constexpr static std::array profession_names = {
-                "None", "Warrior", "Ranger", "Monk", "Necromancer", "Mesmer", "Elementalist", "Assassin", "Ritualist", "Paragon", "Dervish"
-            };
             constexpr static std::array campaign_names = {
                 "Core", "Prophecies", "Factions", "Nightfall", "Eye of the North", "BonusMissionPack"
             };
             if (slot == Headpiece) {
                 ImGui::InputInt("model_file_id", (int*)&debug_piece.model_file_id);
-                ImGui::Combo("profession", (int*)&debug_piece.profession, profession_names.data(), profession_names.size());
                 ImGui::InputInt("type", (int*)&debug_piece.type);
                 ImGui::Combo("campaign", (int*)&debug_piece.campaign, campaign_names.data(), campaign_names.size());
                 ImGui::InputInt("dye_tint", (int*)&debug_piece.dye_tint);
@@ -1424,6 +1428,10 @@ void ArmoryWindow::Draw(IDirect3DDevice9*)
         }
 
         if (ImGui::MyCombo("##filter", "All", reinterpret_cast<int*>(&current_campaign), armor_filter_array_getter, nullptr, 6)) {
+            UpdateArmorsFilter();
+        }
+        if (ImGui::InputTextWithHint("##search", "Search armour and weapons...", search_buffer, sizeof(search_buffer))) {
+            search_term = TextUtils::ToLower(search_buffer);
             UpdateArmorsFilter();
         }
         const auto armor_order = {Headpiece, Chestpiece, Gloves, Leggings, Boots, CostumeHead, CostumeBody};

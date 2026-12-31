@@ -14,7 +14,7 @@
 #include <Utils/SettingsRegistry.h>
 #include <Utils/TerrainDrape.h>
 
-#include "Widgets/Minimap/Shaders/game_world_renderer_dotted_alpha_ps.h"
+#include <CompiledShaders/game_world_renderer_dotted_alpha_ps.h>
 
 namespace {
     constexpr int kMinSegments = 64;

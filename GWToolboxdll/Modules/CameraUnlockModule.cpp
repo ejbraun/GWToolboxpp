@@ -3,12 +3,14 @@
 #include <GWCA/GameEntities/Camera.h>
 
 #include <GWCA/Managers/CameraMgr.h>
+#include <GWCA/Managers/UIMgr.h>
 
 #include <GWToolbox.h>
 
 #include "CameraUnlockModule.h"
 #include <Defines.h>
 #include <Keys.h>
+#include <Utils/GuiUtils.h>
 #include <Utils/TextUtils.h>
 #include <GWCA/Utilities/Hooker.h>
 #include <GWCA/Utilities/Scanner.h>
@@ -16,6 +18,8 @@
 namespace {
     const float default_cam_speed = 1000.f;            // 600 units per sec
     const float rotation_speed = DirectX::XM_PI / 3.f; // 6 seconds for full rotation
+    const float translation_smoothing_rate = 10.f;
+    const float rotation_smoothing_rate = 6.f;
 
     const float default_max_distance = 900.f;
 
@@ -26,6 +30,21 @@ namespace {
 
     typedef void(__cdecl* OnSetCameraMode_pt)(uint32_t camera_mode, bool enabled);
     OnSetCameraMode_pt OnSetCameraMode_Func = nullptr, OnSetCameraMode_Ret = nullptr;
+
+    typedef void(__cdecl* SetRotationSpeed_pt)(float speed);
+    SetRotationSpeed_pt SetRotationSpeed_Func = nullptr, SetRotationSpeed_Ret = nullptr;
+
+    void OnSetRotationSpeed(float speed) {
+        GW::Hook::EnterHook();
+        SetRotationSpeed_Ret(speed * settings.rotation_speed_multiplier);
+        GW::Hook::LeaveHook();
+    }
+
+    void ApplyRotationSpeed(float multiplier) {
+        if (!SetRotationSpeed_Ret) return;
+        const auto preference_speed = static_cast<int32_t>(GW::UI::GetPreference(GW::UI::NumberPreference::CameraRotationSpeed));
+        SetRotationSpeed_Ret(static_cast<float>(preference_speed) / 100.f * multiplier);
+    }
 
     void OnSetCameraMode(uint32_t camera_mode, bool enabled) {
         GW::Hook::EnterHook();
@@ -133,6 +152,12 @@ namespace {
         cam->look_at_target = newPos;
         return true;
     }
+
+    float SmoothMovement(const float current, const float target, const float delta, const float interpolation_rate)
+    {
+        return current + (target - current) * std::clamp(delta * interpolation_rate, 0.f, 1.f);
+    }
+
     void CHAT_CMD_FUNC(CmdCamera)
     {
         std::wstring arg1;
@@ -201,11 +226,15 @@ void CameraUnlockModule::Terminate()
     ToolboxModule::Terminate();
     GW::Chat::DeleteCommand(&ChatCmdHookEntry);
     GW::CameraMgr::UnlockCam(false);
+    ApplyRotationSpeed(1.f);
     if (OnSetCameraMode_Func) {
         GW::Hook::RemoveHook(OnSetCameraMode_Func);
     }
     if (GetCameraEye_Func) {
         GW::Hook::RemoveHook(GetCameraEye_Func);
+    }
+    if (SetRotationSpeed_Func) {
+        GW::Hook::RemoveHook(SetRotationSpeed_Func);
     }
 }
 
@@ -229,6 +258,14 @@ void CameraUnlockModule::Initialize()
         GW::Hook::EnableHooks(GetCameraEye_Func);
     }
     DEBUG_ASSERT(GetCameraEye_Func);
+
+    const auto set_rotation_speed_call = GW::Scanner::Find("\xff\xb3\xcc\x04\x00\x00", "xxxxxx", -5);
+    SetRotationSpeed_Func = (SetRotationSpeed_pt)GW::Scanner::FunctionFromNearCall(set_rotation_speed_call);
+    if (SetRotationSpeed_Func) {
+        GW::Hook::CreateHook((void**)&SetRotationSpeed_Func, OnSetRotationSpeed, (void**)&SetRotationSpeed_Ret);
+        GW::Hook::EnableHooks(SetRotationSpeed_Func);
+    }
+    DEBUG_ASSERT(SetRotationSpeed_Func);
 }
 void CameraUnlockModule::LoadSettings(SettingsDoc& doc, ToolboxIni* legacy) {
     ToolboxModule::LoadSettings(doc, legacy);
@@ -240,6 +277,8 @@ void CameraUnlockModule::LoadSettings(SettingsDoc& doc, ToolboxIni* legacy) {
     }
     settings.cam_max_distance = std::clamp(settings.cam_max_distance, 25.f, 5000.f);
     GW::CameraMgr::SetMaxDist(settings.cam_max_distance);
+    settings.rotation_speed_multiplier = std::clamp(settings.rotation_speed_multiplier, 0.5f, 5.f);
+    ApplyRotationSpeed(settings.rotation_speed_multiplier);
 }
 
 void CameraUnlockModule::SaveSettings(SettingsDoc& doc)
@@ -254,12 +293,17 @@ void CameraUnlockModule::DrawSettingsInternal()
     ImGui::Text("'/cam unlock' options");
     ImGui::Indent();
     ImGui::Checkbox("Fix height when moving forward", &settings.forward_fix_z);
+    ImGui::CheckboxWithHelp("Camera movement smoothing", &settings.camera_smoothing, "Smooths camera acceleration and deceleration using Guild Wars' native camera interpolation rate.");
     ImGui::InputFloat("Camera speed", &settings.cam_speed);
     ImGui::Unindent();
     if (ImGui::InputFloat("Camera max distance", &settings.cam_max_distance, 100.f, 100.f, "%.f")) {
         settings.cam_max_distance = std::clamp(settings.cam_max_distance, 25.f, 5000.f);
         GW::CameraMgr::SetMaxDist(settings.cam_max_distance);
     }
+    if (ImGui::SliderFloat("Camera speed multiplier", &settings.rotation_speed_multiplier, 0.5f, 5.f, "%.2fx")) {
+        ApplyRotationSpeed(settings.rotation_speed_multiplier);
+    }
+    ImGui::ShowHelp("Scales how fast the camera turns when you drag with the right mouse button.\nMultiplies the Camera Rotate Speed setting in Guild Wars.");
 }
 
 bool CameraUnlockModule::WndProc(const UINT Message, const WPARAM wParam, const LPARAM) {
@@ -300,6 +344,11 @@ bool CameraUnlockModule::WndProc(const UINT Message, const WPARAM wParam, const 
 }
 
 void CameraUnlockModule::Update(float delta) {
+    static float smoothed_forward = 0.f;
+    static float smoothed_vertical = 0.f;
+    static float smoothed_rotate = 0.f;
+    static float smoothed_side = 0.f;
+
     if (delta == 0.f) {
         return;
     }
@@ -348,10 +397,33 @@ void CameraUnlockModule::Update(float delta) {
             rotate = 0.f;
         }
 
+        if (settings.camera_smoothing) {
+            smoothed_forward = SmoothMovement(smoothed_forward, forward, delta, translation_smoothing_rate);
+            smoothed_vertical = SmoothMovement(smoothed_vertical, vertical, delta, translation_smoothing_rate);
+            smoothed_rotate = SmoothMovement(smoothed_rotate, rotate, delta, rotation_smoothing_rate);
+            smoothed_side = SmoothMovement(smoothed_side, side, delta, translation_smoothing_rate);
+            forward = smoothed_forward;
+            vertical = smoothed_vertical;
+            rotate = smoothed_rotate;
+            side = smoothed_side;
+        }
+        else {
+            smoothed_forward = forward;
+            smoothed_vertical = vertical;
+            smoothed_rotate = rotate;
+            smoothed_side = side;
+        }
+
         ForwardMovement(forward * delta * settings.cam_speed, !settings.forward_fix_z);
         VerticalMovement(vertical * delta * settings.cam_speed);
         RotateMovement(rotate * delta * rotation_speed);
         SideMovement(side * delta * settings.cam_speed);
         GW::CameraMgr::UpdateCameraPos();
+    }
+    else {
+        smoothed_forward = 0.f;
+        smoothed_vertical = 0.f;
+        smoothed_rotate = 0.f;
+        smoothed_side = 0.f;
     }
 }

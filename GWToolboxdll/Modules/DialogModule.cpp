@@ -11,6 +11,11 @@
 #include <Defines.h>
 #include <Utils/GuiUtils.h>
 #include <Modules/DialogModule.h>
+#include <Modules/ToSSettings.h>
+#include <GWCA/Managers/MapMgr.h>
+#include <GWCA/Managers/ItemMgr.h>
+#include <Constants/EncStrings.h>
+#include <GWCA/Utilities/Scanner.h>
 #include <Logger.h>
 #include <Timer.h>
 #include <Utils/TextUtils.h>
@@ -24,8 +29,143 @@ namespace {
     GuiUtils::EncString dialog_body;
 
     GW::HookEntry dialog_hook;
+    using RawSendDialog = void(__cdecl*)(uint32_t dialog_id);
+    using GoSignpost = void(__cdecl*)(uint32_t agent_id, uint32_t call_target);
+    RawSendDialog raw_send_dialog = nullptr;
+    RawSendDialog send_chest_dialog = nullptr;
+    GoSignpost go_signpost = nullptr;
 
     std::map<uint32_t, clock_t> queued_dialogs_to_send;
+
+    struct ChestRequest {
+        uint32_t agent_id;
+        uint32_t gadget_id;
+        GW::Constants::MapID map_id;
+        clock_t started;
+        GuiUtils::EncString name;
+        bool remote;
+        uint32_t required_item = 0;
+        clock_t interaction_time = 0;
+    };
+    std::optional<ChestRequest> chest_request;
+
+    void FindDialogActions()
+    {
+        constexpr auto pattern = "\x89\x4b\x24\x8b\x4b\x28\x83\xe9\x00";
+        const auto address = GW::Scanner::Find(pattern, "xxxxxxxxx");
+        if (!address || GW::Scanner::FindNth(pattern, "xxxxxxxxx", 1)) return;
+        const auto resolve = [address](const uintptr_t offset) -> RawSendDialog {
+            const auto sender = GW::Scanner::FunctionFromNearCall(address + offset);
+            if (!sender || !GW::Scanner::IsValidPtr(sender + 0x29, GW::ScannerSection::Section_TEXT)
+                || *reinterpret_cast<const uint8_t*>(sender + 0x25) != 0xe9) return nullptr;
+            return reinterpret_cast<RawSendDialog>(GW::Scanner::FunctionFromNearCall(sender + 0x25));
+        };
+        raw_send_dialog = resolve(0x15);
+        send_chest_dialog = resolve(0x25);
+        constexpr auto interact = "\x8b\x45\x08\x89\x45\xf4\x8b\x45\x0c\x89\x45\xf8\x8d\x45\xf0\x50\x6a\x0c\xc7\x45\xf0\x51\x00\x00\x00";
+        constexpr auto mask = "xxxxxxxxxxxxxxxxxxxxxxxxx";
+        const auto match = GW::Scanner::Find(interact, mask);
+        if (!match || GW::Scanner::FindNth(interact, mask, 1)) return;
+        const auto start = GW::Scanner::ToFunctionStart(match);
+        if (start && start + 0x10 == match) go_signpost = reinterpret_cast<GoSignpost>(start);
+    }
+
+    const GW::AgentGadget* TargetedChestCandidate(bool& remote)
+    {
+        if (!GW::Map::GetIsMapLoaded()
+            || GW::Map::GetInstanceType() != GW::Constants::InstanceType::Explorable || GW::Map::GetIsObserving()) return nullptr;
+        const auto* player = GW::Agents::GetControlledCharacter();
+        const auto* target = GW::Agents::GetTarget();
+        const auto* gadget = target ? target->GetAsAgentGadget() : nullptr;
+        if (!player || player->GetIsDead() || !gadget || !GW::Agents::GetAgentMatchesFlags(gadget, GW::TargetFilter::Gadgets)) return nullptr;
+        if (dialog_info.agent_id && dialog_info.agent_id != gadget->agent_id) return nullptr;
+        remote = GetDistance(gadget->pos, player->pos) >= GW::Constants::Range::Area;
+        return gadget;
+    }
+
+    void UpdateChest()
+    {
+        auto& request = *chest_request;
+        bool remote = false;
+        const auto* chest = TargetedChestCandidate(remote);
+        const auto* name = chest ? GW::Agents::GetAgentEncName(chest) : nullptr;
+        if (!chest || chest->agent_id != request.agent_id || chest->gadget_id != request.gadget_id
+            || GW::Map::GetMapID() != request.map_id || !name || request.name.encoded() != name
+            || remote != request.remote || TIMER_DIFF(request.started) > 3000) {
+            chest_request.reset();
+            return;
+        }
+
+        constexpr auto lockpick = GW::Constants::ItemID::Lockpick;
+        if (!request.required_item) {
+            if (request.name.encoded() == GW::EncStrings::LockedChest) {
+                request.required_item = lockpick;
+            }
+            else {
+                // Other gadgets include portals, reward chests and storage. Only accept known regional chests.
+                static const std::map<std::wstring_view, uint32_t> keys = {
+                    {L"Phantom Chest", 5882}, {L"Elonian Chest", 5960}, {L"Miner's Chest", 5961},
+                    {L"Shiverpeak Chest", 5962}, {L"Darkstone Chest", 5963}, {L"Krytan Chest", 5964},
+                    {L"Maguuma Chest", 5965}, {L"Ascalonian Chest", 5966}, {L"Steel Chest", 5967},
+                    {L"Obsidian Chest", 5971}, {L"Forbidden Chest", 6534}, {L"Kurzick Chest", 6535},
+                    {L"Stoneroot Chest", 6536}, {L"Shing Jea Chest", 6537}, {L"Luxon Chest", 6538},
+                    {L"Deep Jade Chest", 6539}, {L"Canthan Chest", 6540}, {L"Ancient Elonian Chest", 15556},
+                    {L"Istani Chest", 15557}, {L"Vabbi Chest", 15558}, {L"Kournan Chest", 15559},
+                    {L"Margonite Chest", 15560}, {L"Demonic Chest", 19174}, {L"Locked Chest", lockpick}
+                };
+                const auto& decoded = request.name.wstring();
+                if (request.name.IsDecoding()) return;
+                const auto it = keys.find(decoded);
+                if (it == keys.end()) {
+                    chest_request.reset();
+                    return Log::Warning("Target an unopened locked or keyed chest.");
+                }
+                request.required_item = GW::Items::GetItemByModelId(it->second) ? it->second : lockpick;
+            }
+        }
+        if (remote && !ToSSettings::Instance().AllowsRemoteChests()) {
+            chest_request.reset();
+            return Log::Warning("Enable remote chest opening in ToS settings before attempting to open chests remotely");
+        }
+        if (remote && (!go_signpost || !send_chest_dialog)) {
+            chest_request.reset();
+            return Log::Warning("Remote chest opening is unavailable for this client.");
+        }
+        if (!GW::Items::GetItemByModelId(request.required_item)) {
+            chest_request.reset();
+            return Log::Warning("No matching key or lockpick in inventory.");
+        }
+        if (dialog_info.agent_id == request.agent_id) {
+            const auto* message = request.required_item == lockpick ? GW::EncStrings::UseChestLockpick : GW::EncStrings::UseChestKey;
+            std::optional<uint32_t> offered;
+            for (const auto* button : dialog_buttons) {
+                if (!button->message) continue;
+                // Game Settings may have already queued the actual chest button.
+                if (queued_dialogs_to_send.contains(button->dialog_id)
+                    && (wcseq(button->message, GW::EncStrings::UseChestKey) || wcseq(button->message, GW::EncStrings::UseChestLockpick))) {
+                    chest_request.reset();
+                    return;
+                }
+                if (wcseq(button->message, message)) offered = button->dialog_id;
+            }
+            if (offered) {
+                chest_request.reset();
+                GW::Agents::SendDialog(*offered);
+            }
+            return;
+        }
+        if (!request.interaction_time) {
+            request.interaction_time = TIMER_INIT();
+            if (remote) go_signpost(request.agent_id, 0);
+            else if (!GW::Agents::InteractAgent(chest)) chest_request.reset();
+            return;
+        }
+        // Keep the original chest interaction delay without sleeping on the game thread.
+        if (!remote || TIMER_DIFF(request.interaction_time) < 250) return;
+        const auto action = request.required_item == lockpick ? 2u : 1u;
+        chest_request.reset();
+        send_chest_dialog(action);
+    }
 
     uint32_t last_dialog_id = 0;
 
@@ -201,6 +341,7 @@ void DialogModule::ReloadDialog()
 
 void DialogModule::OnDialogSent(const uint32_t dialog_id)
 {
+    if (chest_request) chest_request.reset();
     last_dialog_id = dialog_id;
     const auto queued_at = queued_dialogs_to_send.contains(dialog_id) ? queued_dialogs_to_send.at(dialog_id) : 0;
     queued_dialogs_to_send.erase(dialog_id);
@@ -226,6 +367,9 @@ void DialogModule::OnDialogSent(const uint32_t dialog_id)
 void DialogModule::Initialize()
 {
     ToolboxModule::Initialize();
+    FindDialogActions();
+    RegisterUIMessageCallback(&dialog_hook, GW::UI::UIMessage::kMapChange,
+        [](GW::HookStatus*, GW::UI::UIMessage, void*, void*) { chest_request.reset(); });
     constexpr GW::UI::UIMessage dialog_ui_messages[] = {
         GW::UI::UIMessage::kSendDialog,
         GW::UI::UIMessage::kDialogBody,
@@ -241,10 +385,42 @@ void DialogModule::Initialize()
 
 void DialogModule::Terminate()
 {
+    chest_request.reset();
+    go_signpost = nullptr;
+    raw_send_dialog = send_chest_dialog = nullptr;
     ToolboxModule::Terminate();
     GW::UI::RemoveUIMessageCallback(&dialog_hook);
     GW::UI::RemoveCreateUIComponentCallback(&dialog_hook);
     GW::UI::RemoveFrameUIMessageCallback(&dialog_hook);
+}
+
+void DialogModule::OpenChest()
+{
+    if (chest_request) return;
+    bool remote = false;
+    const auto* target = TargetedChestCandidate(remote);
+    const auto* name = target ? GW::Agents::GetAgentEncName(target) : nullptr;
+    if (!name || !*name) return Log::Warning("Target an unopened locked or keyed chest while alive in an explorable area.");
+    auto& request = chest_request.emplace(target->agent_id, target->gadget_id, GW::Map::GetMapID(), TIMER_INIT(), GuiUtils::EncString(name), remote);
+    request.name.language(GW::Constants::Language::English);
+    UpdateChest();
+}
+
+void DialogModule::SendRawDialog(const uint32_t dialog_id)
+{
+    const auto& tos = ToSSettings::Instance();
+    if (!tos.AllowsRawDialogs()) return Log::Warning("Enable raw dialogs in ToS first.");
+    if (!GW::Map::GetIsMapLoaded() || GW::Map::GetIsObserving()) return;
+    const auto* player = GW::Agents::GetControlledCharacter();
+    if (!player || player->GetIsDead()) return;
+    const auto* agent = GetDialogAgent() ? GW::Agents::GetAgentByID(GetDialogAgent()) : GW::Agents::GetTarget();
+    const auto* npc = agent ? agent->GetAsAgentLiving() : nullptr;
+    if (agent && agent->GetIsGadgetType()) return Log::Warning("Use /openchest for chests.");
+    if (!tos.AllowsDialogsInCombat() && (player->GetInCombatStance() || (npc && npc->GetInCombatStance()))) {
+        return Log::Warning("Dialogs in combat are disabled in ToS.");
+    }
+    if (!raw_send_dialog) return Log::Warning("Raw dialogs are unavailable for this client.");
+    raw_send_dialog(dialog_id);
 }
 
 void DialogModule::SendDialog(const uint32_t dialog_id, clock_t time)
@@ -298,6 +474,7 @@ void DialogModule::SendDialogs(const std::initializer_list<uint32_t> dialog_ids)
 
 void DialogModule::Update(float)
 {
+    if (chest_request) UpdateChest();
     for (const auto& [dialog_id, time] : queued_dialogs_to_send) {
         if (TIMER_DIFF(time) > 3000) {
             // NB: Show timeout error message?

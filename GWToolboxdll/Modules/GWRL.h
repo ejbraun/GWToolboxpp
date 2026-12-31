@@ -24,7 +24,7 @@ private:
     void Handle(const Gwrl::Message& request);
     bool Send(Gwrl::Message message);
     void Reply(const Gwrl::Message& request, const char* type, const std::string& code = {}, const std::string& detail = {});
-    std::vector<Gwrl::Artifact> Inventory(bool refresh = false) const;
+    std::vector<Gwrl::Artifact> Inventory() const;
     void DrawStatus();
     mutable std::recursive_mutex mutex_;
     Gwrl::Transport transport_;

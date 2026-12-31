@@ -60,6 +60,7 @@ Pcon::Pcon(const char* chatname,
     : threshold(threshold_)
     , filename(filename_)
     , timer(TIMER_INIT())
+    , default_threshold(threshold_)
     , uv0(uv0_)
     , uv1(uv1_)
 {
@@ -93,12 +94,35 @@ void Pcon::ResetCounts()
 
 void Pcon::SetEnabled(const bool b)
 {
+    if (b) {
+        for (auto* other : conflicts) other->SetEnabled(false);
+    }
     if (*enabled == b) {
         return;
     }
     *enabled = b;
     ResetCounts();
     Refill(refill_if_below_threshold && IsEnabled() && PconsWindow::Instance().GetEnabled());
+}
+
+void Pcon::ToggleInBuild(std::set<std::string>& selected) const
+{
+    if (selected.erase(ini)) return;
+    for (const auto* other : conflicts) selected.erase(other->ini);
+    selected.emplace(ini);
+}
+
+void Pcon::ResolveBundleSettings()
+{
+    if (!IsBundle()) return;
+    for (auto* component : conflicts) {
+        for (const auto& [name, active] : component->settings_by_charname) {
+            if (*active && *GetSettingsByName(name.c_str())) *active = false;
+        }
+        for (const auto& [name, active] : settings_by_charname) {
+            if (*active) *component->GetSettingsByName(name.c_str()) = false;
+        }
+    }
 }
 
 bool Pcon::IsVisible() const
@@ -116,8 +140,13 @@ wchar_t* Pcon::SetPlayerName()
     return c->player_name;
 }
 
-IDirect3DTexture9** Pcon::GetTexture()
+GwTexture Pcon::GetTexture()
 {
+    if (const auto file_id = icon_model_file.load()) {
+        bool failed = false;
+        const auto icon = Resources::GetItemImage(file_id, icon_interaction, icon_dye, false, &failed);
+        if (icon && !failed) return icon;
+    }
     if (!texture) {
         texture = Resources::GetItemImage(filename);
     }
@@ -127,13 +156,18 @@ IDirect3DTexture9** Pcon::GetTexture()
 void Pcon::Draw(IDirect3DDevice9*)
 {
     const auto t = GetTexture();
-    if (!(t && *t)) return;
+    const auto image = t ? *t : nullptr;
+    if (!image && !IsBundle()) return;
+    if (image && !uv_ready) {
+        ImGui::GetOpaqueContentUv(image, &uv0, &uv1);
+        uv_ready = true;
+    }
     const ImVec2 pos = ImGui::GetCursorPos();
     const ImVec2 s(size, size);
     const ImVec4 bg = IsEnabled() ? ImColor(enabled_bg_color.value).Value : ImVec4(0, 0, 0, 0);
     constexpr ImVec4 tint(1, 1, 1, 1);
-    ImGui::PushStyleColor(ImGuiCol_Button, ImVec4(0, 0, 0, 0));
-    if (ImGui::ImageButton(*t, s, uv0, uv1, 0, bg, tint)) {
+    ImGui::PushStyleColor(ImGuiCol_Button, image ? ImVec4(0, 0, 0, 0) : bg);
+    if (image ? ImGui::ImageButton(image, s, uv0, uv1, 0, bg, tint) : ImGui::Button(abbrev.c_str(), s)) {
         OnButtonClick();
     }
     ImGui::PopStyleColor();
@@ -213,7 +247,7 @@ void Pcon::Update(int delay)
         pcon_quantity_checked = true;
     }
     // === Use item if possible ===
-    if (IsEnabled() && PconsWindow::Instance().GetEnabled()) {
+    if (IsEnabled() && PconsWindow::Instance().GetEnabled() && !GW::Map::GetIsInCinematic()) {
         if (delay < 0) {
             delay = pcons_delay;
         }
@@ -523,10 +557,12 @@ void Pcon::UpdateRefill()
 }
 
 int Pcon::CheckInventory(bool* used, size_t* used_qty_ptr, const size_t from_bag,
-                         const size_t to_bag) const
+                         const size_t to_bag)
 {
     size_t count = 0;
     size_t used_qty = 0;
+    std::vector<const GW::Item*> candidates;
+    const auto exploration = ini == "birdseye" || ini == "stalker";
     GW::Bag** bags = GW::Items::GetBagArray();
     if (bags == nullptr) {
         return -1;
@@ -549,11 +585,32 @@ int Pcon::CheckInventory(bool* used, size_t* used_qty_ptr, const size_t from_bag
             if (qtyea < 1) {
                 continue; // This is not the pcon you're looking for...
             }
-            if (used != nullptr && !*used && GW::Items::UseItem(item)) {
+            if (!icon_model_file && item->model_file_id && (IsBundle() || dynamic_cast<const PconRefiller*>(this))) {
+                icon_interaction = item->interaction;
+                icon_dye = item->dye;
+                icon_model_file = item->model_file_id;
+            }
+            if (used && !*used && exploration) {
+                candidates.push_back(item);
+            }
+            else if (used != nullptr && !*used && GW::Items::UseItem(item)) {
                 *used = true;
                 used_qty = qtyea;
             }
             count += qtyea * GW::Items::GetUses(item);
+        }
+    }
+    if (!candidates.empty()) {
+        const auto remaining = [](const GW::Item* item) {
+            return item->quantity ? GW::Items::GetUses(item) / item->quantity : 0u;
+        };
+        std::ranges::stable_sort(candidates, std::less{}, remaining);
+        for (const auto* item : candidates) {
+            const auto cost = remaining(item) == 0xff ? 0u : 1u;
+            if (!GW::Items::UseItem(item)) continue;
+            *used = true;
+            used_qty = cost;
+            break;
         }
     }
     if (used_qty_ptr) {
@@ -578,8 +635,16 @@ bool* Pcon::GetSettingsByName(const wchar_t* name)
 
 void Pcon::LoadSettings(const SettingsDoc& doc, const char* section, const ToolboxIni* legacy)
 {
-    Settings state;
-    if (!doc.Get(section, ini, state)) {
+    Settings state{.threshold = default_threshold};
+    const auto loaded = doc.Get(section, ini, state);
+    if (IsBundle()) {
+        // Profiles predating bundles must not inherit a selection that cancels their single items.
+        const auto fallback = loaded && state.active.contains("default") && state.active.at("default");
+        for (const auto& entry : settings_by_charname) *entry.second = fallback;
+        threshold = default_threshold;
+        visible = true;
+    }
+    if (!loaded) {
         if (legacy) {
             LoadSettings(legacy, section);
         }
@@ -636,8 +701,20 @@ void Pcon::LoadSettings(const ToolboxIni* inifile, const char* section)
 }
 
 // ================================================
+PconGeneric::PconGeneric(const char* chat, const char* abbrev, const char* ini, const wchar_t* file,
+                         const DWORD item, const int threshold, std::initializer_list<PconGeneric*> components)
+    : Pcon(chat, abbrev, ini, file, {0, 0}, {1, 1}, threshold), itemID(item)
+{
+    for (auto* component : components) {
+        effectIDs.push_back(component->effectIDs.front());
+        conflicts.push_back(component);
+        component->conflicts.push_back(this);
+    }
+}
+
 size_t PconGeneric::PointsPerUse(const GW::Item* item) const
 {
+    if (itemID == 0x5EFED || itemID == 0x2595C) return item->model_file_id == itemID ? 1u : 0u;
     if (item->model_id == static_cast<DWORD>(itemID)) {
         return 1;
     }
@@ -687,12 +764,12 @@ bool PconGeneric::CanUseByEffect() const
         return true;
     }
 
-    for (const auto& effect : *effects) {
-        if (effect.skill_id == effectID) {
-            return effect.GetTimeRemaining() < 1000;
+    return std::ranges::any_of(effectIDs, [effects](const auto id) {
+        for (const auto& effect : *effects) {
+            if (effect.skill_id == id && (effect.duration == 0.f || effect.GetTimeRemaining() >= 1000)) return false;
         }
-    }
-    return true;
+        return true;
+    });
 }
 
 // ================================================

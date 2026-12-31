@@ -2,6 +2,8 @@
 
 #include <GWCA/GameContainers/Array.h>
 #include <GWCA/GameContainers/GamePos.h>
+#include <GWCA/Context/AgentContext.h>
+#include <GWCA/GameContainers/List.h>
 #include <GWCA/Utilities/Export.h>
 
 namespace GW {
@@ -115,88 +117,45 @@ namespace GW {
     };
     static_assert(sizeof(PetInfo) == 0x1c);
 
-    struct PlayerControlledCharacter {
-        uint32_t field0_0x0;
-        uint32_t field1_0x4;
-        uint32_t field2_0x8;
-        uint32_t field3_0xc;
-        uint32_t field4_0x10;
-        uint32_t agent_id;
-        uint32_t composite_id; // 0x30000000 | player_number
-        uint32_t field7_0x1c;
-        uint32_t field8_0x20;
-        uint32_t field9_0x24;
-        uint32_t field10_0x28;
-        uint32_t field11_0x2c;
-        uint32_t field12_0x30;
-        uint32_t field13_0x34;
-        uint32_t field14_0x38;
-        uint32_t field15_0x3c;
-        uint32_t field16_0x40;
-        uint32_t field17_0x44;
-        uint32_t field18_0x48;
-        uint32_t field19_0x4c;
-        uint32_t field20_0x50;
-        uint32_t field21_0x54;
-        uint32_t field22_0x58;
-        uint32_t field23_0x5c;
-        uint32_t field24_0x60;
-        uint32_t more_flags;
-        uint32_t field26_0x68;
-        uint32_t field27_0x6c;
-        uint32_t field28_0x70;
-        uint32_t field29_0x74;
-        uint32_t field30_0x78;
-        uint32_t field31_0x7c;
-        uint32_t field32_0x80;
-        uint32_t field33_0x84;
-        uint32_t field34_0x88;
-        uint32_t field35_0x8c;
-        uint32_t field36_0x90;
-        uint32_t field37_0x94;
-        uint32_t field38_0x98;
-        uint32_t field39_0x9c;
-        uint32_t field40_0xa0;
-        uint32_t field41_0xa4;
-        uint32_t field42_0xa8;
-        uint32_t field43_0xac;
-        uint32_t field44_0xb0;
-        uint32_t field45_0xb4;
-        uint32_t field46_0xb8;
-        uint32_t field47_0xbc;
-        uint32_t field48_0xc0;
-        uint32_t field49_0xc4;
-        uint32_t field50_0xc8;
-        uint32_t field51_0xcc;
-        uint32_t field52_0xd0;
-        uint32_t field53_0xd4;
-        uint32_t field54_0xd8;
-        uint32_t field55_0xdc;
-        uint32_t field56_0xe0;
-        uint32_t field57_0xe4;
-        uint32_t field58_0xe8;
-        uint32_t field59_0xec;
-        uint32_t field60_0xf0;
-        uint32_t field61_0xf4;
-        uint32_t field62_0xf8;
-        uint32_t field63_0xfc;
-        uint32_t field64_0x100;
-        uint32_t field65_0x104;
-        uint32_t field66_0x108;
-        uint32_t flags;
-        uint32_t field68_0x110;
-        uint32_t field69_0x114;
-        uint32_t field70_0x118;
-        uint32_t field71_0x11c;
-        uint32_t field72_0x120;
-        uint32_t field73_0x124;
-        uint32_t field74_0x128;
-        uint32_t field75_0x12c;
-        uint32_t field76_0x130;
+    // A point of a map as the client's own code passes it around.
+    struct MapPoint {
+        /* +h0000 */ GamePos pos;
+        /* +h000C */ uint32_t h000C;
     };
-    static_assert(sizeof(PlayerControlledCharacter) == 0x134);
+    static_assert(sizeof(MapPoint) == 0x10);
 
-
+    // What the client keeps for every character agent, on top of the agent itself: its class, what it wears and,
+    // for the character the player controls, the movement the player asked for.
+    struct PlayerControlledCharacter {
+        /* +h0000 */ AgentTimer timer; // Fires the two checks of pending_timers
+        /* +h0010 */ uint32_t h0010;
+        /* +h0014 */ uint32_t agent_id;
+        /* +h0018 */ uint32_t composite_id; // 0x30000000 | player_number
+        /* +h001C */ uint32_t composite_id_override; // Used in place of composite_id when not 0
+        /* +h0020 */ uint32_t h0020;
+        /* +h0024 */ ItemID equipped_item_ids[9];
+        /* +h0048 */ uint32_t weapon_item_type; // Item type of equipped_item_ids[0], as AgentLiving::weapon_item_type; 46 when there is none
+        /* +h004C */ Vec2f desired_direction; // Where the character turns to face once it stands
+        /* +h0054 */ Vec2f move_direction; // The direction last asked for; 0, 0 while it walks to a point
+        /* +h005C */ uint32_t move_facing_type; // AgentMovement::facing_type asked for with move_direction
+        /* +h0060 */ uint32_t is_moving_to_point; // 1 when the last move was to a point, 0 when it was in a direction
+        /* +h0064 */ uint32_t more_flags; // 0x1 = disabled (GenericValueID::disabled), 0x2 = the character the player controls
+        /* +h0068 */ uint32_t move_sequence; // Counts the moves queued for the agent; the agent's "move complete" notice gives it back
+        /* +h006C */ float speed_modifier; // AgentMovement::speed_modifier asked for with the current move
+        /* +h0070 */ MapPoint path[8]; // The waypoints left to walk after the current one; x and y are infinite in the unused ones
+        /* +h00F0 */ uint32_t h00F0[4];
+        /* +h0100 */ float rotation; // The turn asked for: its sign is the side, 0 when the character is not being turned
+        /* +h0104 */ float sent_rotation_angle; // The last rotation order sent to the server
+        /* +h0108 */ float sent_rotation_speed;
+        /* +h010C */ uint32_t flags; // Same bits as AgentLiving::effects
+        /* +h0110 */ uint32_t pending_timers; // 0x1 = face desired_direction at timer_times[0], 0x2 = check the movement at timer_times[1]
+        /* +h0114 */ uint32_t timer_times[2];
+        /* +h011C */ uint32_t attack_time; // AgentContext::server_timer when it last started an attack or an attack skill on a target; 0 if never
+        /* +h0120 */ uint32_t move_time; // AgentContext::server_timer when it last moved to a point
+        /* +h0124 */ float h0124;
+        /* +h0128 */ TLink<PlayerControlledCharacter> link; // In WorldContext::characters
+    };
+    static_assert(sizeof(PlayerControlledCharacter) == 0x130);
     struct WorldContext {
         /* +h0000 */ AccountInfo* accountInfo;
         /* +h0004 */ Array<wchar_t> message_buff;
@@ -244,7 +203,7 @@ namespace GW {
         /* +h062C */ Array<PartyMoraleLink> party_morale_related;
         /* +h063C */ uint32_t h063C[16];
         /* +h067C */ uint32_t player_number;
-        /* +h0680 */ PlayerControlledCharacter* playerControlledChar; // Struct size = 0x134 ?
+        /* +h0680 */ PlayerControlledCharacter* playerControlledChar; // Legacy headers assumed 0x134 bytes.
         /* +h0684 */ uint32_t is_hard_mode_unlocked;
         /* +h0688 */ uint32_t h0688[2];
         /* +h0690 */ uint32_t salvage_session_id;

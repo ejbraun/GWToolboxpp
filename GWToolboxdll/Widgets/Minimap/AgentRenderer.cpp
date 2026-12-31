@@ -1,4 +1,5 @@
 #include "stdafx.h"
+#include <Windows/AgentAppearanceWindow.h>
 
 #include <GWCA/Context/MapContext.h>
 
@@ -429,8 +430,14 @@ void AgentRenderer::LoadDefaultColors()
     only_color_bosses = true;
 }
 
+bool AgentRenderer::IsMarked(const uint32_t agent_id)
+{
+    return GetMarkedTarget(agent_id) != nullptr;
+}
+
 void AgentRenderer::DrawSettings()
 {
+    if (ImGui::Button("Additional appearance rules")) AgentAppearanceWindow::Instance().Show();
 #ifdef _DEBUG
     ImGui::Checkbox("Show props on minimap", &show_props_on_minimap);
 #endif
@@ -733,7 +740,8 @@ void AgentRenderer::OnUIMessage(GW::HookStatus*, const GW::UI::UIMessage msgid, 
             if (!agent) {
                 return;
             }
-            const GW::AgentLiving* living = agent->GetAsAgentLiving();
+            if (AgentAppearanceWindow::ApplyNameTagColor(agent, msg->text_color)) return;
+        const GW::AgentLiving* living = agent->GetAsAgentLiving();
             if (!living) {
                 return;
             }
@@ -869,6 +877,7 @@ std::vector<const AgentRenderer::CustomAgent*>* AgentRenderer::GetCustomAgentsTo
 
 void AgentRenderer::Render(IDirect3DDevice9* device)
 {
+    AgentAppearanceWindow::auto_target_id = auto_target_id;
     const auto now = TIMER_INIT();
     // Only update every 30 frames, reduce CPU load
     if (now - last_check > 33) {
@@ -1480,6 +1489,28 @@ void AgentRenderer::Enqueue(const Shape_e shape, const GW::Agent* agent, const f
         if (is_target && target_drawn) {
             return; // Don't draw target twice
         }
+        using Rules = AgentAppearanceWindow;
+        const auto thickness = is_target ? target_border_thickness : agent->GetIsLivingType() ? agent_border_thickness : 0.f;
+        const auto border = is_target ? color_target : Colors::ARGB(static_cast<int>(alpha * 0.8), 0, 0, 0);
+        const Rules::MarkerAppearance base{static_cast<Rules::Shape_e>(shape), color, border, thickness, size, {}};
+        Rules::AgentAppearance appearance;
+        if (Rules::GetAgentAppearance(agent, base, appearance)) {
+            for (auto layer = Rules::LayerCount; layer-- > 0;) {
+                if (!(appearance.active_layers & (1u << layer))) continue;
+                const auto& marker = appearance.layers[layer];
+                if (!(marker.color & IM_COL32_A_MASK) || marker.shape < Rules::Tear || marker.shape > Rules::Star) continue;
+                const auto draw = [&](const float extra, const Color tint, const Color modifier) {
+                    if (marker.shape == Rules::Circle)
+                        EnqueueCircle(pos, marker.size + extra, tint, modifier, marker.circle.filled, marker.circle.line_thickness + extra);
+                    else
+                        Enqueue(static_cast<Shape_e>(marker.shape), pos, marker.size + extra, tint, modifier);
+                };
+                if (marker.border_thickness > 0.f) draw(marker.border_thickness, marker.border_color, 0);
+                draw(0.f, marker.color, color_agent_modifier);
+            }
+            if (is_target) target_drawn = true;
+            return;
+        }
         if (agent_border_thickness != 0.f && agent->GetIsLivingType()) {
             Enqueue(shape, pos, size + agent_border_thickness, Colors::ARGB(static_cast<int>(alpha * 0.8), 0, 0, 0));
         }
@@ -1532,6 +1563,45 @@ void AgentRenderer::Enqueue(const Shape_e shape, const RenderPosition& pos, cons
                 break;
         }
         vertices.push_back({calc_pos.x, calc_pos.y, c});
+    }
+}
+
+void AgentRenderer::EnqueueCircle(const RenderPosition& pos, const float radius, const Color color, const Color modifier, const bool filled, const float line_thickness)
+{
+    constexpr auto min_segments = 8;
+    constexpr auto max_segments = 64;
+    constexpr auto segments_per_game_unit = 0.5f;
+    const auto segments = std::clamp(static_cast<int>(radius * segments_per_game_unit), min_segments, max_segments);
+    const auto inner_radius = filled ? 0.f : std::max(0.f, radius - line_thickness);
+    const auto c_dark = Colors::Sub(color, modifier);
+    const auto c_light = Colors::Add(color, modifier);
+    const auto point = [&pos](const float angle, const float r) {
+        return GW::Vec2f{std::cos(angle) * r + pos.position.x, std::sin(angle) * r + pos.position.y};
+    };
+    const auto push = [this](const GW::Vec2f& p, const Color c) {
+        vertices.push_back({p.x, p.y, c});
+    };
+    vertices.reserve(vertices.size() + static_cast<size_t>(segments) * 6);
+    constexpr auto two_pi = 2 * DirectX::XM_PI;
+    for (int i = 0; i < segments; ++i) {
+        const auto angle1 = two_pi * static_cast<float>(i) / static_cast<float>(segments);
+        const auto angle2 = two_pi * static_cast<float>(i + 1) / static_cast<float>(segments);
+        const auto outer1 = point(angle1, radius);
+        const auto outer2 = point(angle2, radius);
+        if (filled) {
+            push(outer1, c_dark);
+            push(outer2, c_dark);
+            push(pos.position, c_light);
+            continue;
+        }
+        const auto inner1 = point(angle1, inner_radius);
+        const auto inner2 = point(angle2, inner_radius);
+        push(outer1, c_dark);
+        push(outer2, c_dark);
+        push(inner2, c_light);
+        push(outer1, c_dark);
+        push(inner2, c_light);
+        push(inner1, c_light);
     }
 }
 

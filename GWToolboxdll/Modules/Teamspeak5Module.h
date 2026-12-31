@@ -14,7 +14,7 @@ public:
     [[nodiscard]] const char* Description() const override { return "Enables /teamspeak command to send current teamspeak 5 server info to chat"; }
     [[nodiscard]] const char* Icon() const override { return ICON_FA_HEADSET; }
 
-    [[nodiscard]] const char* SettingsName() const override { return "Third Party Integration"; }
+    [[nodiscard]] const char* SettingsName() const override { return "Third Party Integrations"; }
 
     struct Settings {
         bool enabled = true;

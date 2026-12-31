@@ -2,6 +2,8 @@
 
 #include "QuestModule.h"
 
+#include <optional>
+
 #include <GWCA/GameEntities/Agent.h>
 #include <GWCA/GameEntities/Quest.h>
 
@@ -16,7 +18,13 @@
 #include <GWCA/Utilities/Scanner.h>
 
 #include <Modules/Resources.h>
-#include <Widgets/Minimap/CustomRenderer.h>
+#include <MinimapPlugin.h>
+#include <D3DContainers.h>
+#include <Utils/ShapeGeometry.h>
+#include <Utils/GameWorldCompositor.h>
+#include <Widgets/MapOverlay.h>
+#include <Widgets/MissionMapWidget.h>
+#include <Widgets/Minimap/GameWorldRenderer.h>
 #include <Widgets/Minimap/Minimap.h>
 #include <Windows/Pathfinding/PathfindingWindow.h>
 #include <Windows/TravelWindow.h>
@@ -42,6 +50,10 @@ namespace {
     // Quest messages and map loads only flag a refresh; QuestModule::Update() consumes it behind the loading-screen and
     // pathing guards, so we never kick a route calc off against transitional map data mid-load.
     bool refresh_all_quest_paths_queued = false;
+    bool was_loading = true;
+    bool map_load_in_progress = false;
+    uint64_t next_quest_path_calculation_id = 0;
+    uint32_t route_revision = 0;
 
     std::vector<QuestModule::CustomMarkerChangedCallback> custom_marker_callbacks;
 
@@ -107,14 +119,13 @@ namespace {
     struct CalculatedQuestPath {
         CalculatedQuestPath(const GW::Constants::QuestID _quest_id) : quest_id(_quest_id) {}
 
-        ~CalculatedQuestPath() { ClearMinimapLines(); }
+        ~CalculatedQuestPath() { ++route_revision; }
 
         CalculatedQuestPath(const CalculatedQuestPath&) = delete;
         CalculatedQuestPath& operator=(const CalculatedQuestPath&) = delete;
         CalculatedQuestPath(CalculatedQuestPath&&) = delete;
         CalculatedQuestPath& operator=(CalculatedQuestPath&&) = delete;
 
-        std::vector<CustomRenderer::CustomLine*> minimap_lines{};
         GW::Vec2f calculated_from{}; // game-coord anchor of last recalc (move detection)
         GW::Vec2f calculated_to{};   // world-map goal
         clock_t calculated_at = 0;
@@ -122,58 +133,24 @@ namespace {
         clock_t last_check = 0;      // per-path Update() throttle (a shared static here starves every other path)
         GW::Constants::QuestID quest_id{};
         clock_t calculating = 0;
+        uint64_t calculation_id = 0;
         GW::Vec2f goal_world{};
-        bool has_full_route = false;
         bool goal_cross_map = false;
         std::vector<GW::Vec2f> route_world{}; // world-map coords (PATH_BREAK between maps)
         std::vector<GW::GamePos> route_map{};
         bool IsCalculating() { return calculating && TIMER_DIFF(calculating) < 5000; }
 
-        void ClearMinimapLines()
+        uint64_t BeginCalculation()
         {
-            for (const auto l : minimap_lines) {
-                Minimap::Instance().custom_renderer.RemoveCustomLine(l);
-            }
-            minimap_lines.clear();
+            calculating = TIMER_INIT();
+            calculation_id = ++next_quest_path_calculation_id;
+            return calculation_id;
         }
 
-        // Current-map segments draw on in-game surfaces; off-map segments stay world coords (world & mission map) to avoid overflow.
-        void DrawLines()
+        void CancelCalculation()
         {
-            ClearMinimapLines();
-            if (!(settings.draw_quest_path_on_terrain || settings.draw_quest_path_on_minimap || settings.draw_quest_path_on_mission_map)) return;
-            const auto color = QuestModule::GetQuestLineColor(quest_id);
-
-            CustomRenderer::CustomLine* l = nullptr;
-            bool first_ingame = true;
-            for (size_t i = 0; i + 1 < route_map.size(); i++) {
-                const auto label = std::format("{} - {}", static_cast<uint32_t>(quest_id), i);
-                l = Minimap::Instance().custom_renderer.AddCustomLine(route_map[i], route_map[i + 1], label.c_str(), true);
-                l->from_player_pos = first_ingame;
-                l->draw_on_terrain = settings.draw_quest_path_on_terrain;
-                l->draw_on_minimap = settings.draw_quest_path_on_minimap;
-                l->draw_on_mission_map = settings.draw_quest_path_on_mission_map;
-                first_ingame = false;
-                l->created_by_toolbox = true;
-                l->color = color;
-                minimap_lines.push_back(l);
-            }
-            for (size_t i = 0; i + 1 < route_world.size(); i++) {
-                if (PathfindingWindow::IsRouteBreak(route_world[i]) || PathfindingWindow::IsRouteBreak(route_world[i + 1])) continue;
-                const auto label = std::format("{} - {}", static_cast<uint32_t>(quest_id), i);
-                l = Minimap::Instance().custom_renderer.AddCustomLine({route_world[i].x, route_world[i].y, 0}, {route_world[i + 1].x, route_world[i + 1].y, 0}, label.c_str(), true);
-                l->world_coords = true;
-                l->draw_on_terrain = false;
-                // World coords render on the world map, mission map, and compass (each projects them
-                // into its own space); in-world terrain can't place other maps' positions.
-                l->draw_on_minimap = settings.draw_quest_path_on_minimap;
-                l->draw_on_mission_map = settings.draw_quest_path_on_mission_map;
-                l->created_by_toolbox = true;
-                l->color = color;
-                minimap_lines.push_back(l);
-            }
-
-            GameWorldRenderer::TriggerSyncAllMarkers();
+            calculating = 0;
+            calculation_id = ++next_quest_path_calculation_id;
         }
 
         [[nodiscard]] const GW::Quest* GetQuest() const { return GW::QuestMgr::GetQuest(quest_id); }
@@ -186,9 +163,9 @@ namespace {
 
         void RecalculateWorld(const GW::Vec2f& from_world)
         {
-            const auto gw = goal_world;
             calculated_to = goal_world;
-            Resources::EnqueueWorkerTask([qid = quest_id, from_world, gw = calculated_to] {
+            const auto request_id = BeginCalculation();
+            Resources::EnqueueWorkerTask([qid = quest_id, from_world, gw = calculated_to, request_id] {
                 auto pts = new std::vector<GW::Vec2f>(); // world-map coords
                 const bool ok = PathfindingWindow::CalculateRoute(from_world, gw, pts);
                 auto route_map = new std::vector<GW::GamePos>(); // game coords
@@ -210,25 +187,29 @@ namespace {
                     }
                     if (route_map_end_idx) pts->erase(pts->begin(), pts->begin() + route_map_end_idx);
                 }
-                Resources::EnqueueMainTask([qid, route_map, pts, ok, gw] {
+                Resources::EnqueueMainTask([qid, route_map, pts, ok, gw, request_id] {
                     const auto cqp = GetCalculatedQuestPath(qid, false);
-                    if (cqp && cqp->goal_world != gw) {
+                    if (!(cqp && cqp->calculation_id == request_id)) {
+                        delete pts;
+                        delete route_map;
+                        return;
+                    }
+                    if (cqp->goal_world != gw) {
                         // Marker moved mid-calculation — this route is for the old goal. Drop it and force a re-plot for
                         // the current goal (calculated_at=0 makes Update recalc next tick regardless of player movement).
-                        cqp->calculating = 0;
+                        cqp->CancelCalculation();
                         cqp->calculated_at = 0;
                     }
-                    else if (cqp && ok) {
+                    else if (ok) {
                         cqp->route_world = std::move(*pts);
                         cqp->route_map = std::move(*route_map);
-                        cqp->has_full_route = true;
                         if (const auto self = GW::Agents::GetControlledCharacter()) cqp->TrimLeadingWaypoints(self->pos);
                         cqp->calculated_at = TIMER_INIT();
                         cqp->route_failed_at = 0;
                         cqp->calculating = 0;
                         cqp->UpdateUI();
                     }
-                    else if (cqp) {
+                    else {
                         cqp->calculating = 0;
                         cqp->calculated_at = TIMER_INIT();
                         cqp->route_failed_at = TIMER_INIT();
@@ -241,66 +222,45 @@ namespace {
 
         void RecalculateMap(const GW::GamePos& from)
         {
-            // Direct single-map A* to the on-map endpoint (goal, or where the route leaves this map).
-            const bool same_map = PathfindingWindow::IsWorldPosOnMap(goal_world) && !goal_cross_map;
             GW::GamePos target{};
-            if (same_map) {
-                if (!WorldMapWidget::WorldMapToGamePos(goal_world, target)) {
-                    // Nothing enqueued, so clear the in-flight flag — leaving it set blocks every Update for 5s.
-                    calculating = 0;
-                    calculated_at = 0;
-                    return;
-                }
+            if (!WorldMapWidget::WorldMapToGamePos(goal_world, target)) {
+                calculating = 0;
+                calculated_at = 0;
+                return;
             }
-            else {
-                if (route_world.empty() || route_map.empty()) {
-                    // No cross-map route to walk toward: bailing left `calculating` set with no work queued, freezing the path.
-                    has_full_route = false;
-                    GW::Vec2f from_world{};
-                    WorldMapWidget::GamePosToWorldMap(from, from_world);
-                    RecalculateWorld(from_world);
-                    return;
-                }
-                target = route_map.back();
-            }
-            // RecalculateSegment's game-coord leg keeps the A* per-waypoint zplane (a world-coord round-trip would zero it), so the line drapes on the real surface.
-            Resources::EnqueueWorkerTask([qid = quest_id, from, target, same_map, gw = goal_world] {
+            const auto request_id = BeginCalculation();
+            Resources::EnqueueWorkerTask([qid = quest_id, from, target, gw = goal_world, request_id] {
                 auto pts = new std::vector<GW::Vec2f>();         // required out-param; unused here
                 auto route_map = new std::vector<GW::GamePos>(); // current-map game coords with carried zplane
                 const bool ok = PathfindingWindow::RecalculateSegment(static_cast<GW::Constants::MapID>(0), from, target, pts, route_map);
-                Resources::EnqueueMainTask([qid, from, route_map, pts, ok, same_map, gw] {
+                Resources::EnqueueMainTask([qid, from, route_map, pts, ok, gw, request_id] {
                     const auto cqp = GetCalculatedQuestPath(qid, false);
-                    if (cqp && cqp->goal_world != gw) {
-                        // Marker moved mid-calculation — stale leg. Drop it and force a re-plot for the current goal.
-                        cqp->calculating = 0;
+                    if (!(cqp && cqp->calculation_id == request_id)) {
+                        delete pts;
+                        delete route_map;
+                        return;
+                    }
+                    if (cqp->goal_world != gw) {
+                        cqp->CancelCalculation();
                         cqp->calculated_at = 0;
                         delete pts;
                         delete route_map;
                         return;
                     }
-                    if (cqp && ok) {
+                    if (ok) {
                         cqp->route_map = std::move(*route_map);
-                        if (same_map) {
-                            cqp->route_world.clear(); // whole route is the on-map leg
-                            cqp->has_full_route = true;
-                        }
+                        cqp->route_world.clear();
                         if (const auto self = GW::Agents::GetControlledCharacter()) cqp->TrimLeadingWaypoints(self->pos);
                         cqp->calculated_at = TIMER_INIT();
                         cqp->route_failed_at = 0;
                         cqp->calculating = 0;
                         cqp->UpdateUI();
                     }
-                    else if (cqp && same_map) {
+                    else {
                         cqp->goal_cross_map = true;
                         GW::Vec2f from_world{};
                         WorldMapWidget::GamePosToWorldMap(from, from_world);
-                        cqp->calculating = TIMER_INIT();
                         cqp->RecalculateWorld(from_world);
-                    }
-                    else if (cqp) {
-                        cqp->calculating = 0;
-                        cqp->calculated_at = TIMER_INIT();
-                        cqp->route_failed_at = TIMER_INIT();
                     }
                     delete pts;
                     delete route_map;
@@ -323,17 +283,12 @@ namespace {
 
             if (calculated_from == from_game && calculated_to == goal_world) return;
 
-            calculating = TIMER_INIT();
             const bool goal_changed = calculated_to != goal_world;
-            if (goal_changed) {
-                goal_cross_map = false; // new goal — re-test whether it's reachable on the current map
-                has_full_route = false; // and plot it from scratch instead of re-walking the old route's leg
-            }
+            if (goal_changed) goal_cross_map = false;
             calculated_from = from_game; // anchor for Update's move threshold
             calculated_to = goal_world;
             const bool same_map = PathfindingWindow::IsWorldPosOnMap(goal_world) && !goal_cross_map;
-            // Gate on the route we hold, not on `goal_changed`: a failed plot otherwise left us re-walking a leg that no longer exists.
-            if (!same_map && !has_full_route) {
+            if (!same_map) {
                 RecalculateWorld(from_world);
             }
             else {
@@ -388,7 +343,7 @@ namespace {
             return false;
         }
 
-        void UpdateUI() { DrawLines(); }
+        void UpdateUI() { ++route_revision; }
     };
 
     void BlockQuestSound()
@@ -473,29 +428,21 @@ namespace {
                     have_goal = WorldMapWidget::GamePosToWorldMap(quest->marker, goal);
             }
             if (!have_goal) {
+                cqp->CancelCalculation();
                 cqp->route_world.clear();
                 cqp->route_map.clear();
-                cqp->has_full_route = false;
                 cqp->calculated_at = 0;
                 cqp->route_failed_at = 0;
                 cqp->UpdateUI();
                 return;
             }
             if (GetSquareDistance(goal, cqp->goal_world) > 10.f * 10.f) {
-                cqp->has_full_route = false; // goal moved → re-plot the whole route
-                cqp->route_failed_at = 0;    // and give the new goal a clean retry
+                cqp->CancelCalculation();
+                cqp->route_failed_at = 0;
             }
             cqp->goal_world = goal;
             cqp->Recalculate(*pos);
         });
-    }
-
-    void ClearCalculatedQuestPaths()
-    {
-        for (auto quest_path : calculated_quest_paths | std::views::values) {
-            delete quest_path;
-        }
-        calculated_quest_paths.clear();
     }
 
     GW::Constants::QuestID quest_id_before_map_load = GW::Constants::QuestID::None;
@@ -520,6 +467,8 @@ namespace {
                 }
             } break;
             case GW::UI::UIMessage::kStartMapLoad: {
+                map_load_in_progress = true;
+                was_loading = true;
                 const auto q = GW::QuestMgr::GetActiveQuestId();
                 if (q != GW::Constants::QuestID::None) quest_id_before_map_load = q;
             } break;
@@ -574,19 +523,18 @@ namespace {
                 break;
             case GW::UI::UIMessage::kMapLoaded:
                 BlockQuestSound();
+                map_load_in_progress = false;
+                was_loading = true;
                 break;
         }
     }
-
-    bool was_loading = true;
-
 
     void OnMapLoaded()
     {
         if (GW::UI::IsLoadingScreenShown()) return;
         BlockQuestSound();
         QuestModule::FetchMissingQuestInfo();
-        ClearCalculatedQuestPaths();
+        ClearCalculatedPaths();
         if (custom_quest_marker_world_pos.y != 0 || custom_quest_marker_world_pos.x != 0) {
             QuestModule::SetCustomQuestMarker(custom_quest_marker_world_pos, quest_id_before_map_load == custom_quest_id);
         }
@@ -663,6 +611,262 @@ namespace {
 
         return quest;
     }
+    struct RouteKey {
+        uint32_t revision;
+        GW::Constants::MapID map;
+        GW::Constants::InstanceType instance;
+        GW::Constants::QuestID active;
+        Color primary;
+        Color other;
+        bool has_player;
+        bool operator==(const RouteKey&) const = default;
+    };
+
+    RouteKey CurrentRouteKey(const GW::GamePos* player)
+    {
+        return {route_revision, GW::Map::GetMapID(), GW::Map::GetInstanceType(), GW::QuestMgr::GetActiveQuestId(),
+                settings.quest_path_color.value, QuestModule::GetOtherQuestColor(), player != nullptr};
+    }
+
+    struct QuestSegment {
+        GW::GamePos a;
+        GW::GamePos b;
+        Color color;
+        bool from_player;
+    };
+
+    struct QuestWorldSegment {
+        GW::Vec2f a;
+        GW::Vec2f b;
+        Color color;
+        bool from_player = false;
+    };
+
+    void CollectGameSegments(std::vector<QuestSegment>& out, const GW::GamePos* player)
+    {
+        for (const auto& cqp : calculated_quest_paths | std::views::values) {
+            const auto color = QuestModule::GetQuestLineColor(cqp->quest_id);
+            for (size_t i = 0; i + 1 < cqp->route_map.size(); i++) {
+                const bool from_player = i == 0 && player;
+                out.push_back({from_player ? *player : cqp->route_map[i], cqp->route_map[i + 1], color, from_player});
+            }
+        }
+    }
+
+    void CollectWorldSegments(std::vector<QuestWorldSegment>& out)
+    {
+        for (const auto& cqp : calculated_quest_paths | std::views::values) {
+            const auto color = QuestModule::GetQuestLineColor(cqp->quest_id);
+            for (size_t i = 0; i + 1 < cqp->route_world.size(); i++) {
+                const auto a = cqp->route_world[i];
+                const auto b = cqp->route_world[i + 1];
+                if (PathfindingWindow::IsRouteBreak(a) || PathfindingWindow::IsRouteBreak(b)) continue;
+                out.push_back({a, b, color});
+            }
+        }
+    }
+
+    struct MinimapRoutes {
+        struct Head {
+            size_t offset;
+            D3DVertex target;
+        };
+        std::optional<RouteKey> key;
+        std::vector<QuestSegment> segments;
+        std::vector<Head> heads;
+        std::vector<D3DVertex> triangles;
+        float width = 0.f;
+        GW::Vec2f last_player{};
+
+        void Update(const float thickness)
+        {
+            const auto* player = GW::PlayerMgr::GetPlayerPosition();
+            const auto current = CurrentRouteKey(player);
+            const auto changed = key != current;
+            if (changed) {
+                key = current;
+                segments.clear();
+                CollectGameSegments(segments, player);
+                std::vector<QuestWorldSegment> world;
+                CollectWorldSegments(world);
+                for (const auto& s : world) {
+                    GW::GamePos a{}, b{};
+                    if (!WorldMapWidget::WorldMapToGamePos(s.a, a) || !WorldMapWidget::WorldMapToGamePos(s.b, b)) {
+                        key.reset(); // Map bounds can be temporarily unavailable during a transition.
+                        continue;
+                    }
+                    segments.push_back({a, b, s.color, false});
+                }
+            }
+            if (changed || width != thickness) {
+                width = thickness;
+                triangles.clear();
+                triangles.reserve(segments.size() * 6);
+                heads.clear();
+                for (const auto& s : segments) {
+                    const auto offset = triangles.size();
+                    triangles.resize(offset + 6);
+                    const D3DVertex end(s.b.x, s.b.y, s.color);
+                    if (s.from_player) heads.push_back({offset, end});
+                    else if (!D3DWriteThickLine(triangles.data() + offset, {s.a.x, s.a.y, s.color}, end, thickness))
+                        triangles.resize(offset);
+                }
+            }
+            else if (!player || (player->x == last_player.x && player->y == last_player.y)) return;
+            if (!player || heads.empty()) return;
+            last_player = {player->x, player->y};
+            for (const auto& head : heads) {
+                auto* out = triangles.data() + head.offset;
+                if (!D3DWriteThickLine(out, {player->x, player->y, head.target.color}, head.target, thickness))
+                    std::fill_n(out, 6, head.target); // Keep the other quests' offsets stable at a waypoint.
+            }
+        }
+    };
+
+    MinimapRoutes minimap_routes;
+
+    class QuestPathMinimapRenderer : public MinimapRenderer {
+    public:
+        void RenderMinimap(IDirect3DDevice9* device, const MinimapRenderContext& context) override
+        {
+            if (!settings.draw_quest_path_on_minimap || context.view_override || calculated_quest_paths.empty()) return;
+            const float pixels_per_gwinch = context.PixelsPerGwinch();
+            if (pixels_per_gwinch <= 0.f) return;
+            const float thickness = std::max(ShapeGeometry::ToGwinches(settings.line_width, pixels_per_gwinch), 1.f / pixels_per_gwinch);
+
+            minimap_routes.Update(thickness);
+            const auto& triangles = minimap_routes.triangles;
+            if (triangles.empty()) return;
+            const auto identity = DirectX::XMMatrixIdentity();
+            device->SetTransform(D3DTS_WORLD, reinterpret_cast<const D3DMATRIX*>(&identity));
+            device->SetFVF(D3DFVF_CUSTOMVERTEX);
+            device->DrawPrimitiveUP(D3DPT_TRIANGLELIST, static_cast<UINT>(triangles.size() / 3), triangles.data(), sizeof(D3DVertex));
+        }
+    };
+
+    QuestPathMinimapRenderer quest_minimap_renderer;
+
+    std::optional<RouteKey> overlay_key;
+    std::vector<QuestWorldSegment> overlay_routes;
+
+    void DrawRoutesOnMap(const MapOverlay::Frame& frame)
+    {
+        if (calculated_quest_paths.empty()) return;
+        const auto* player = GW::PlayerMgr::GetPlayerPosition();
+        const float pixels_per_gwinch = player ? MapOverlay::PixelsPerGameUnit(frame, [](const GW::GamePos& point, GW::Vec2f& out) { return WorldMapWidget::GamePosToWorldMap(point, out); }, *player) : 0.f;
+        const float thickness = std::max(1.f, ShapeGeometry::ToPixels(settings.line_width, pixels_per_gwinch));
+        const auto current = CurrentRouteKey(player);
+        if (overlay_key != current) {
+            overlay_key = current;
+            overlay_routes.clear();
+            std::vector<QuestSegment> game;
+            CollectGameSegments(game, player);
+            for (const auto& s : game) {
+                GW::Vec2f a{}, b{};
+                if (!WorldMapWidget::GamePosToWorldMap(s.a, a) || !WorldMapWidget::GamePosToWorldMap(s.b, b)) {
+                    overlay_key.reset();
+                    continue;
+                }
+                overlay_routes.push_back({a, b, s.color, s.from_player});
+            }
+            CollectWorldSegments(overlay_routes);
+        }
+        GW::Vec2f origin{};
+        const auto have_origin = player && WorldMapWidget::GamePosToWorldMap(*player, origin);
+        for (const auto& s : overlay_routes) {
+            if (s.from_player && !have_origin) continue;
+            ImVec2 a_screen, b_screen;
+            if (!frame.project(s.from_player ? origin : s.a, a_screen) || !frame.project(s.b, b_screen)) continue;
+            frame.draw_list->AddLine(a_screen, b_screen, s.color, thickness);
+        }
+    }
+
+    void OnMissionMapQuestOverlay(const MapOverlay::Frame& frame)
+    {
+        if (settings.draw_quest_path_on_mission_map) DrawRoutesOnMap(frame);
+    }
+
+    void OnWorldMapQuestOverlay(const MapOverlay::Frame& frame)
+    {
+        if (settings.draw_quest_path_on_world_map) DrawRoutesOnMap(frame);
+    }
+
+    std::vector<GameWorldRenderer::GenericPolyRenderable> world_route_renderables;
+    std::vector<GameWorldRenderer::GenericPolyRenderable> world_route_building;
+    bool world_route_swap_pending = false;
+    std::optional<RouteKey> world_route_key;
+    ShapeGeometry::LineWidth world_route_width;
+    int world_route_token = 0;
+
+    void ClearWorldRoutes()
+    {
+        world_route_key.reset();
+        world_route_swap_pending = false;
+        world_route_renderables.clear();
+        world_route_building.clear();
+    }
+
+    void SyncWorldRoutes()
+    {
+        const auto* player = GW::PlayerMgr::GetPlayerPosition();
+        const auto current = CurrentRouteKey(player);
+        if (world_route_key == current && world_route_width == settings.line_width) return;
+        world_route_key = current;
+        world_route_width = settings.line_width;
+        const auto map_id = current.map;
+        world_route_building.clear();
+        world_route_swap_pending = true;
+        std::vector<QuestSegment> game;
+        CollectGameSegments(game, player);
+        for (const auto& s : game) {
+            auto& renderable = world_route_building.emplace_back(map_id, std::vector{s.a, s.b}, s.color, false);
+            renderable.from_player_pos = s.from_player;
+            renderable.use_dotted_effect = true;
+            renderable.thickness = settings.line_width.in_gwinches ? static_cast<uint32_t>(std::max(1.f, settings.line_width.value)) : 1u;
+        }
+    }
+
+    void DrawQuestRoutesInWorld(IDirect3DDevice9* device)
+    {
+        if (!settings.draw_quest_path_on_terrain || GW::UI::GetIsWorldMapShowing()) return;
+        if (calculated_quest_paths.empty()) {
+            if (world_route_key) ClearWorldRoutes();
+            return;
+        }
+        SyncWorldRoutes();
+        GameWorldRenderer::DrawRenderablesInWorld(device, world_route_renderables);
+        if (!world_route_swap_pending) return;
+        if (!GameWorldRenderer::PrepareRenderables(device, world_route_building)) return;
+        world_route_renderables = std::move(world_route_building);
+        world_route_building.clear();
+        world_route_swap_pending = false;
+    }
+
+    void DrawWorldMapPanel()
+    {
+        ImGui::Checkbox("Show quest path", &settings.draw_quest_path_on_world_map);
+        if (ImGui::Checkbox("Show quest markers for all quests", &settings.show_all_quest_markers)) {
+            QuestModule::FetchMissingQuestInfo();
+        }
+        ImGui::Checkbox("Apply quest marker color overlays", &settings.apply_quest_color_overlays);
+        if (settings.apply_quest_color_overlays) {
+            ImGui::Indent();
+            auto color = &QuestModule::GetQuestColor((GW::Constants::QuestID)0xfff);
+            ImGui::ColorButtonPicker("Other Quests", color, ImGuiColorEditFlags_NoLabel);
+            if (ImGui::IsItemHovered()) {
+                ImGui::SetTooltip("Color overlay for quests that aren't active.");
+            }
+            if (GW::QuestMgr::GetActiveQuestId() != GW::Constants::QuestID::None) {
+                ImGui::SameLine();
+                color = &QuestModule::GetQuestColor(GW::QuestMgr::GetActiveQuestId());
+                ImGui::ColorButtonPicker("Active Quest", color, ImGuiColorEditFlags_NoLabel);
+                if (ImGui::IsItemHovered()) {
+                    ImGui::SetTooltip("Color overlay for the active quest.");
+                }
+            }
+            ImGui::Unindent();
+        }
+    }
 } // namespace
 
 const GW::Quest* QuestModule::GetCustomQuestMarker()
@@ -687,6 +891,7 @@ void QuestModule::SetCustomQuestMarker(const GW::Vec2f& world_pos, bool set_acti
     custom_quest_marker_world_pos = world_pos;
 
     RemoveQuest(custom_quest_id);
+    ClearCalculatedPath(custom_quest_id);
 
     if (custom_quest_marker_world_pos.x == 0 && custom_quest_marker_world_pos.y == 0) {
         for (const auto& cb : custom_marker_callbacks)
@@ -715,7 +920,6 @@ void QuestModule::SetCustomQuestMarker(const GW::Vec2f& world_pos, bool set_acti
     // owned by the CalculatedQuestPath; seed its goal and force a fresh whole-route plot.
     if (auto* cqp = GetCalculatedQuestPath(custom_quest_id)) {
         cqp->goal_world = custom_quest_marker_world_pos;
-        cqp->has_full_route = false;
     }
 
     setting_custom_quest_marker = false;
@@ -772,20 +976,35 @@ std::vector<QuestObjective> QuestModule::ParseQuestObjectives(GW::Constants::Que
     return out;
 }
 
+bool& QuestModule::ApplyQuestColorOverlays()
+{
+    return settings.apply_quest_color_overlays;
+}
+
+bool& QuestModule::ShowAllQuestMarkers()
+{
+    return settings.show_all_quest_markers;
+}
+
+ImU32& QuestModule::GetOtherQuestColor()
+{
+    return Minimap::Instance().symbols_renderer.color_other_quests;
+}
+
 ImU32& QuestModule::GetQuestColor(GW::Constants::QuestID quest_id)
 {
     if (GW::QuestMgr::GetActiveQuestId() == quest_id) {
         return Minimap::Instance().symbols_renderer.color_quest;
     }
-    return Minimap::Instance().symbols_renderer.color_other_quests;
+    return GetOtherQuestColor();
 }
 
 ImU32& QuestModule::GetQuestLineColor(GW::Constants::QuestID quest_id)
 {
     if (GW::QuestMgr::GetActiveQuestId() == quest_id) {
-        return Minimap::Instance().symbols_renderer.color_quest_line;
+        return settings.quest_path_color;
     }
-    return Minimap::Instance().symbols_renderer.color_other_quests;
+    return GetOtherQuestColor();
 }
 
 void QuestModule::DrawSettingsInternal()
@@ -798,10 +1017,19 @@ void QuestModule::DrawSettingsInternal()
     if (QuestPathingAvailable()) {
         ImGui::Text("Draw path to quest marker on:");
         bool recalc_quest_paths = false;
+        ImGui::Indent();
         recalc_quest_paths |= ImGui::Checkbox("Terrain##terrianquestpath", &settings.draw_quest_path_on_terrain);
+        ImGui::SameLine();
         recalc_quest_paths |= ImGui::Checkbox("Minimap##minimapquestpath", &settings.draw_quest_path_on_minimap);
+        ImGui::SameLine();
         recalc_quest_paths |= ImGui::Checkbox("Mission Map##missionmapquestpath", &settings.draw_quest_path_on_mission_map);
-        ImGui::Checkbox("World Map##worldmapquestpath", &WorldMapWidget::ShowLinesOnWorldMap());
+        ImGui::SameLine();
+        ImGui::Checkbox("World Map##worldmapquestpath", &settings.draw_quest_path_on_world_map);
+        ImGui::Unindent();
+        ImGui::TextUnformatted("Line thickness");
+        ImGui::SameLine();
+        GuiUtils::LineWidthInput("##questpaththickness", settings.line_width);
+        Colors::DrawSettingHueWheel("Quest path color##questpathcolor", &settings.quest_path_color.value);
 #ifdef _DEBUG
         recalc_quest_paths |= ImGui::Checkbox("Show paths to all quests##drawallquestpaths", &settings.show_paths_to_all_quests);
 #endif
@@ -836,6 +1064,11 @@ void QuestModule::Initialize()
     initialised = true;
     ToolboxModule::Initialize();
     SettingsRegistry::Register(this, settings);
+    MinimapRenderer::RegisterRenderer(&quest_minimap_renderer);
+    MissionMapWidget::AddOverlayCallback(&OnMissionMapQuestOverlay);
+    WorldMapWidget::AddOverlayCallback(&OnWorldMapQuestOverlay);
+    WorldMapWidget::AddPanelCallback(&DrawWorldMapPanel);
+    if (!world_route_token) world_route_token = GameWorldCompositor::RegisterDraw(&DrawQuestRoutesInWorld);
 
     memset(&custom_quest_marker, 0, sizeof(custom_quest_marker));
     uintptr_t address = GW::Scanner::FindAssertion("UiCtlWebLink.cpp", "challengeId < CHALLENGES", 0, -0x7);
@@ -911,6 +1144,7 @@ void QuestModule::Update(float)
         was_loading = true;
         return;
     }
+    if (map_load_in_progress) return;
     if (was_loading) {
         if (GW::UI::IsLoadingScreenShown()) return;
         OnMapLoaded();
@@ -974,6 +1208,18 @@ void QuestModule::FetchMissingQuestInfo()
 
 void QuestModule::Terminate()
 {
+    MinimapRenderer::UnregisterRenderer(&quest_minimap_renderer);
+    MissionMapWidget::RemoveOverlayCallback(&OnMissionMapQuestOverlay);
+    WorldMapWidget::RemoveOverlayCallback(&OnWorldMapQuestOverlay);
+    WorldMapWidget::RemovePanelCallback(&DrawWorldMapPanel);
+    if (world_route_token) {
+        GameWorldCompositor::UnregisterDraw(world_route_token);
+        world_route_token = 0;
+    }
+    minimap_routes = {};
+    overlay_key.reset();
+    overlay_routes.clear();
+    ClearWorldRoutes();
     ToolboxModule::Terminate();
     initialised = false;
 }

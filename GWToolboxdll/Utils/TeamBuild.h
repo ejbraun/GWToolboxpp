@@ -1,5 +1,7 @@
 #pragma once
 
+#include <Utils/GwTexture.h>
+
 #include <functional>
 #include <optional>
 #include <set>
@@ -107,7 +109,7 @@ struct TeamBuild {
 
     // Provide the 2×2 sprite sheet used to render the disabled-skill overlay.
     // Call once from HeroBuildsWindow::Initialize().
-    static void SetSkillToggleSprite(IDirect3DTexture9** sprite);
+    static void SetSkillToggleSprite(GwTexture sprite);
 
     void Send(bool one_by_one = false);
     void Load() const;

@@ -19,7 +19,7 @@ public:
     [[nodiscard]] const char* Description() const override { return "Show better 'Now Playing' info in Discord from Guild Wars"; }
     [[nodiscard]] const char* Icon() const override { return ICON_FA_HEADSET; }
 
-    [[nodiscard]] const char* SettingsName() const override { return "Third Party Integration"; }
+    [[nodiscard]] const char* SettingsName() const override { return "Third Party Integrations"; }
 
     struct Settings {
         bool discord_enabled = true;

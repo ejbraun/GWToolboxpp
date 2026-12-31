@@ -15,6 +15,7 @@
 #include <Modules/GuildWarsSettingsModule.h>
 #include <Modules/Resources.h>
 #include <Utils/FilePersistence.h>
+#include <Utils/ExtendedSettings.h>
 #include <Utils/TextUtils.h>
 
 #include "ConfigProfiles.h"
@@ -166,11 +167,7 @@ namespace {
         std::string buffer;
         {
             const FilePersistence::ScopedConfigLock config_lock;
-            if (!config_lock.Acquired()) return false;
-            std::ifstream file(path, std::ios::binary);
-            if (!file) return false;
-            buffer.assign(std::istreambuf_iterator(file), {});
-            if (file.bad()) return false;
+            if (!config_lock.Acquired() || !FilePersistence::ReadFileBytes(path, buffer)) return false;
         }
         auto staged = value;
         if (glz::read<glz::opts{.error_on_unknown_keys = false}>(staged, buffer)) return false;
@@ -191,7 +188,7 @@ namespace {
             error = config_lock.Error();
             return false;
         }
-        return FilePersistence::AtomicWrite(path, buffer, error);
+        return FilePersistence::WriteIfChanged(path, buffer, error);
     }
 
     bool ReadCharacterProfiles(config_profiles_json::CharacterProfiles& loaded)
@@ -385,7 +382,11 @@ namespace {
             }
             if (ec) break;
         }
-        if (!ec) return true;
+        if (!ec) {
+            if (ExtendedSettings::CopyProfile(source, destination)) return true;
+            warnings.emplace_back("Unable to copy profile settings in GWTBExtended.json");
+            return false;
+        }
         warnings.push_back(std::format("Failed to copy profile files: {}", ec.message()));
         return false;
     }

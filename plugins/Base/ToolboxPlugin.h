@@ -3,6 +3,7 @@
 #include "stl.h"
 #include <ToolboxIni.h>
 #include <Utils/SettingsDoc.h>
+#include <Utils/PluginSetting.h>
 
 #ifndef DLLAPI
 #ifdef BUILD_DLL
@@ -100,25 +101,7 @@ protected:
     template <typename T>
     void LoadSetting(const char* key, T& value)
     {
-        if (settings.Get(Name(), key, value)) {
-            return;
-        }
-        if (!legacy_ini.KeyExists(Name(), key)) {
-            return;
-        }
-        if constexpr (std::same_as<T, bool>) {
-            value = legacy_ini.GetBoolValue(Name(), key, value);
-        }
-        else if constexpr (std::floating_point<T>) {
-            value = static_cast<T>(legacy_ini.GetDoubleValue(Name(), key, static_cast<double>(value)));
-        }
-        else if constexpr (std::integral<T> || std::is_enum_v<T>) {
-            value = static_cast<T>(legacy_ini.GetLongValue(Name(), key, static_cast<long>(value)));
-        }
-        else if constexpr (std::same_as<T, std::string>) {
-            value = std::string(legacy_ini.GetValue(Name(), key, ""));
-        }
-        // other types have no legacy ini representation; JSON only
+        ReadPluginSetting(settings, legacy_ini, Name(), key, value);
     }
 
     // Stages `key` into this plugin's JSON settings doc; written to disk by ToolboxPlugin::SaveSettings.

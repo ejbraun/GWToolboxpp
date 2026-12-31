@@ -50,10 +50,10 @@ bool GWRL::CanTerminate()
     return transport_.Stopped() && router_.Drained();
 }
 
-std::vector<Gwrl::Artifact> GWRL::Inventory(const bool refresh) const
+std::vector<Gwrl::Artifact> GWRL::Inventory() const
 {
-    auto inventory = PluginModule::Inventory(refresh);
-    std::erase_if(inventory, [](const auto& artifact) { return !Gwrl::IsManagedPlugin(artifact.name); });
+    if (!restarted_) return {toolbox_};
+    auto inventory = PluginModule::LegacyInventory();
     inventory.insert(inventory.begin(), toolbox_);
     return inventory;
 }
@@ -135,14 +135,15 @@ void GWRL::Handle(const Gwrl::Message& request)
         if (!request.artifacts.empty() && !Gwrl::ValidatePlan(request.artifacts)) {
             Reply(request, "error", "invalid_plan"); return;
         }
-        for (const auto& artifact : request.artifacts) {
+        available_ = request.artifacts;
+        std::erase_if(available_, [](const auto& artifact) { return Gwrl::IsManagedPlugin(artifact.name); });
+        for (const auto& artifact : available_) {
             const auto identity = std::format("{}:{}:{}:{}", artifact.name, artifact.version, artifact.abi, artifact.sha256);
             if (!std::ranges::contains(announced_versions_, identity)) {
                 announced_versions_.push_back(identity);
                 show_notification_ = true;
             }
         }
-        available_ = request.artifacts;
         Reply(request, "ack");
         return;
     }
@@ -151,13 +152,17 @@ void GWRL::Handle(const Gwrl::Message& request)
         if (!request.user_initiated || !Gwrl::IsIdentifier(request.transaction_id) || !Gwrl::ValidatePlan(request.artifacts)) {
             Reply(request, "error", "explicit_request_required", "A user-approved plan and transaction identifier are required."); return;
         }
-        const auto inventory = Inventory(true);
+        if (std::ranges::any_of(request.artifacts, [](const auto& artifact) { return Gwrl::IsManagedPlugin(artifact.name); })) {
+            Reply(request, "error", "unsupported_artifact", "This feature already exists in this base Toolbox installation.");
+            return;
+        }
+        const auto inventory = Inventory();
         auto all = false;
         std::vector<std::string> names;
         for (const auto& artifact : request.artifacts) {
             const auto found = std::ranges::find_if(inventory, [&](const auto& a) { return a.name == artifact.name; });
             if (found == inventory.end() || std::ranges::count_if(inventory, [&](const auto& a) { return a.name == artifact.name; }) != 1 || !Gwrl::IsSha256(found->sha256)
-                || ((artifact.name == "DBBox.dll" || artifact.name == "GWToolboxdll.dll") && artifact.abi != GWTOOLBOX_PLUGIN_ABI)) {
+                || artifact.abi != GWTOOLBOX_PLUGIN_ABI) {
                 Reply(request, "error", "unsupported_artifact", artifact.name); return;
             }
             if (artifact.name == "GWToolboxdll.dll") all = true;
@@ -211,11 +216,12 @@ void GWRL::Handle(const Gwrl::Message& request)
         show_notification_ = false;
         announced_versions_.clear();
         available_.clear();
+        restarted_ = false;
         Reply(request, "ack");
         transaction_.clear();
         original_.clear();
         expected_.clear();
-        full_update_ = restarted_ = false;
+        full_update_ = false;
         return;
     }
     if (request.type == "rollback_update") {
@@ -311,7 +317,7 @@ void GWRL::Update(float)
         Gwrl::Message hello;
         hello.type = "hello";
         hello.detail = std::format("Toolbox {} ({})", GWTOOLBOX_FORK_DISPLAY_VERSION, GWTOOLBOX_FORK_BUILD_ID);
-        hello.capabilities = {"cooperative_update_v1", "normal_lifecycle_v1", "plugin_reload", "toolbox_unload", "module_routing_v1"};
+        hello.capabilities = {"cooperative_update_v1", "normal_lifecycle_v1", "toolbox_unload", "module_routing_v1"};
         hello.routing = router_.Offer();
         if (state_ == "failed") hello.code = "startup_failed";
         hello.artifacts = Inventory();

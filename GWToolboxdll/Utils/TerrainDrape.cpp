@@ -49,7 +49,7 @@ namespace {
     {
         const GW::MapContext* mc = GW::GetMapContext();
         if (!mc || !mc->terrain) return nullptr;
-        const auto* t = static_cast<const GwTerrain*>(mc->terrain);
+        const auto* t = reinterpret_cast<const GwTerrain*>(mc->terrain);
         // Cheap sanity gate against a torn-down / mid-load terrain object.
         if (t->dim_x == 0 || t->dim_x > 0x8000 || t->dim_y == 0 || t->dim_y > 0x8000) return nullptr;
         if (t->chunks_per_row == 0 || !t->chunk_ptrs) return nullptr;

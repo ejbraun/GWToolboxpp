@@ -22,6 +22,7 @@
 #include <GWCA/Managers/GameThreadMgr.h>
 #include <GWCA/Managers/MapMgr.h>
 #include <GWCA/Managers/StoCMgr.h>
+#include <GWCA/Managers/UIMgr.h>
 
 #include <GWToolbox.h>
 #include <Utils/GuiUtils.h>
@@ -34,6 +35,7 @@ constexpr uint32_t TIME_UNKNOWN = std::numeric_limits<uint32_t>::max();
 unsigned int ObjectiveTimerWindow::ObjectiveSet::cur_ui_id = 0;
 
 namespace {
+    GW::HookEntry WriteToChatLog_Entry;
     ObjectiveTimerWindow::Settings settings;
 
     int n_columns = 4;
@@ -265,6 +267,7 @@ void ObjectiveTimerWindow::CheckIsMapLoaded()
 
 void ObjectiveTimerWindow::Terminate() {
     ToolboxWindow::Terminate();
+    GW::UI::RemoveUIMessageCallback(&WriteToChatLog_Entry);
     ASSERT(!history_task.valid());
     ClearObjectiveSets();
     EnableWebsocketServer(false);
@@ -386,6 +389,13 @@ void ObjectiveTimerWindow::Initialize()
             // NB: All GW strings are null terminated, use wcslen to avoid having to check all 122 chars
             Event(EventType::DisplayDialogue, wcslen(packet->message), packet->message);
         });
+    GW::UI::RegisterUIMessageCallback(
+        &WriteToChatLog_Entry, GW::UI::UIMessage::kWriteToChatLogWithSender,
+        [this](GW::HookStatus*, GW::UI::UIMessage, void* wparam, void*) {
+            const auto packet = static_cast<const GW::UI::UIPacket::kWriteToChatLogWithSender*>(wparam);
+            if (!packet || !packet->message) return;
+            Event(EventType::DisplayDialogue, wcslen(packet->message), packet->message);
+        }, 0x4000);
     GW::StoC::RegisterPacketCallback<GW::Packet::StoC::ManipulateMapObject>(
         &ManipulateMapObject_Entry, [this](GW::HookStatus*, const GW::Packet::StoC::ManipulateMapObject* packet) {
             if (GW::Map::GetInstanceType() == GW::Constants::InstanceType::Explorable) {

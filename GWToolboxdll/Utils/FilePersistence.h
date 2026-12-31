@@ -6,6 +6,7 @@
 #include <atomic>
 #include <filesystem>
 #include <format>
+#include <fstream>
 #include <limits>
 #include <string>
 #include <string_view>
@@ -87,6 +88,16 @@ namespace FilePersistence {
         }
     }
 
+    inline bool ReadFileBytes(const std::filesystem::path& path, std::string& bytes)
+    {
+        std::ifstream file(path, std::ios::binary | std::ios::ate);
+        if (!file) return false;
+        const std::streamoff size = file.tellg();
+        if (size < 0 || static_cast<uint64_t>(size) > bytes.max_size()) return false;
+        bytes.resize(static_cast<size_t>(size));
+        return static_cast<bool>(file.seekg(0).read(bytes.data(), static_cast<std::streamsize>(size)));
+    }
+
     inline bool AtomicWrite(const std::filesystem::path& path, const std::string_view bytes, std::string& error)
     {
         error.clear();
@@ -138,5 +149,44 @@ namespace FilePersistence {
             return false;
         }
         return true;
+    }
+
+    // The caller holds ScopedConfigLock across the comparison and replacement.
+    inline bool WriteIfChanged(const std::filesystem::path& path, const std::string_view bytes, std::string& error)
+    {
+        error.clear();
+        {
+            const detail::ScopedHandle file(CreateFileW(path.c_str(), GENERIC_READ, FILE_SHARE_READ, nullptr, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, nullptr));
+            if (file.Valid()) {
+                LARGE_INTEGER size{};
+                if (!GetFileSizeEx(file.Get(), &size)) {
+                    error = std::format("Unable to check the size of '{}'", path.string());
+                    return false;
+                }
+                if (size.QuadPart == static_cast<LONGLONG>(bytes.size())) {
+                    auto remaining = bytes;
+                    char chunk[4096];
+                    while (!remaining.empty()) {
+                        const auto count = static_cast<DWORD>(std::min(remaining.size(), sizeof(chunk)));
+                        DWORD read = 0;
+                        if (!ReadFile(file.Get(), chunk, count, &read, nullptr) || read != count) {
+                            error = std::format("Unable to compare '{}'", path.string());
+                            return false;
+                        }
+                        if (remaining.substr(0, count) != std::string_view(chunk, count)) break;
+                        remaining.remove_prefix(count);
+                    }
+                    if (remaining.empty()) return true;
+                }
+            }
+            else {
+                const auto code = GetLastError();
+                if (code != ERROR_FILE_NOT_FOUND && code != ERROR_PATH_NOT_FOUND) {
+                    error = std::format("Unable to open '{}' for comparison (Windows error {})", path.string(), code);
+                    return false;
+                }
+            }
+        }
+        return AtomicWrite(path, bytes, error);
     }
 }

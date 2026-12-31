@@ -25,7 +25,13 @@
 #include "Utils/TextUtils.h"
 #include <Modules/GWRL.h>
 
-namespace PluginMetadataJson { struct Manifest { uint32_t version = 0; std::string sha256; }; }
+namespace PluginMetadataJson {
+    struct Manifest {
+        uint32_t version = 0;
+        std::string sha256;
+        uint32_t toolbox_abi = 0;
+    };
+}
 
 namespace {
     std::recursive_mutex plugin_mutex;
@@ -34,7 +40,13 @@ namespace {
     std::vector<PluginModule::Plugin*> startup_plugins;
     std::wstring pluginsfoldername;
 
-    const char* plugins_enabled_section = "Plugins Enabled";
+    constexpr auto built_in_error = "This feature already exists in this base Toolbox installation.";
+
+    bool BuiltInPlugin(const std::filesystem::path& path)
+    {
+        const auto name = path.filename();
+        return !_wcsicmp(name.c_str(), L"DBBox.dll") || !_wcsicmp(name.c_str(), L"SCTracker.dll");
+    }
 
     std::vector<PluginModule::Plugin*> plugins_available;
 
@@ -134,7 +146,7 @@ namespace {
     };
 
 
-    // Keep the virtual interface inside the host so DBBox children and C plugins share one lifecycle.
+    // Keep the virtual interface inside the host so child plugins and C plugins share one lifecycle.
     class ApiPlugin final : public ToolboxPlugin {
     public:
         explicit ApiPlugin(const GWToolboxPluginApi& table) : api(table) {}
@@ -168,6 +180,20 @@ namespace {
     private:
         const GWToolboxPluginApi& api;
     };
+
+    PluginMetadataJson::Manifest ReadManifest(const PluginModule::Plugin& plugin)
+    {
+        auto path = plugin.path;
+        path.replace_extension(".version.json");
+        std::error_code error;
+        if (std::filesystem::file_size(path, error) > Gwrl::MaximumPayload || error) return {};
+        std::ifstream file(path);
+        const std::string json(std::istreambuf_iterator<char>(file), {});
+        PluginMetadataJson::Manifest manifest;
+        if (json.size() > Gwrl::MaximumPayload || glz::read<glz::opts{.error_on_unknown_keys = false}>(manifest, json)
+            || manifest.sha256 != plugin.sha256) return {};
+        return manifest;
+    }
 
     bool UnloadPlugin(PluginModule::Plugin* plugin_ptr, const bool preserve_enabled = false)
     {
@@ -219,10 +245,14 @@ namespace {
     bool LoadPlugin(PluginModule::Plugin* plugin_ptr, const bool restoring = false)
     {
         auto& plugin = *plugin_ptr;
+        if (BuiltInPlugin(plugin.path)) {
+            plugin.enabled = false;
+            Log::Error(built_in_error);
+            return false;
+        }
         if ((!restoring && (update_reserved || plugin.reserved)) || plugin.terminating) return false;
         if (plugin.instance) return true;
         if (!plugin.dll) {
-#ifdef GWCA_NATIVE
             if (!GWCAForwarder::Ready()) {
                 std::string error;
                 if (!GWCAForwarder::Load(GWToolbox::GetDLLModule(), Resources::GetPath(L"compatibility", L"gwca.dll"), error)) {
@@ -230,7 +260,6 @@ namespace {
                     return false;
                 }
             }
-#endif
             plugin.dll = LoadLibraryW(plugin.path.wstring().c_str());
         }
         if (!plugin.dll) {
@@ -280,24 +309,7 @@ namespace {
                 plugin.abi = info->abi;
             }
         }
-        if (plugin.path.filename() == "DBBox.dll" && plugin.abi != GWTOOLBOX_PLUGIN_ABI) {
-            UnloadPlugin(plugin_ptr, true);
-            Log::Error("DBBox requires a matching Toolbox plugin ABI.");
-            return false;
-        }
-        if (!plugin.version) {
-            auto manifest_path = plugin.path;
-            manifest_path.replace_extension(".version.json");
-            std::string json;
-            std::error_code file_error;
-            if (std::filesystem::file_size(manifest_path, file_error) <= Gwrl::MaximumPayload && !file_error) {
-                std::ifstream manifest_file(manifest_path);
-                json.assign(std::istreambuf_iterator<char>(manifest_file), {});
-            }
-            PluginMetadataJson::Manifest manifest;
-            if (json.size() <= Gwrl::MaximumPayload && !glz::read<glz::opts{.error_on_unknown_keys = false}>(manifest, json)
-                && manifest.sha256 == plugin.sha256) plugin.version = manifest.version;
-        }
+        if (!plugin.version) plugin.version = ReadManifest(plugin).version;
         if (!std::ranges::contains(plugins_loaded, plugin_ptr)) plugins_loaded.push_back(plugin_ptr);
         return true;
     }
@@ -339,12 +351,12 @@ namespace {
         for (auto& p : fs::directory_iterator(plugin_folder)) {
             fs::path file_path = p.path();
             fs::path ext = file_path.extension();
-            if (ext == ".lnk") {
+            if (!_wcsicmp(ext.c_str(), L".lnk")) {
                 if (SUCCEEDED(Resources::ResolveShortcut(file_path, file_path))) {
                     ext = file_path.extension();
                 }
             }
-            if (ext == ".dll") {
+            if (!_wcsicmp(ext.c_str(), L".dll")) {
                 const auto found = std::ranges::find_if(plugins_available, [file_path](const auto plugin) {
                     return plugin->path == file_path;
                 });
@@ -380,12 +392,7 @@ void PluginModule::DrawSettingsInternal()
 
             static char buf[128];
             const auto has_settings = !plugin->terminating && plugin->initialized && plugin->instance && plugin->instance->HasSettings();
-            if (has_settings) {
-                sprintf(buf, "      %s", plugin->path.filename().string().c_str());
-            }
-            else {
-                sprintf(buf, "             %s", plugin->path.filename().string().c_str());
-            }
+            snprintf(buf, _countof(buf), has_settings ? "      %s" : "             %s", plugin->path.filename().string().c_str());
             const auto pos = ImGui::GetCursorScreenPos();
             const bool is_showing = has_settings ? ImGui::CollapsingHeader(buf, ImGuiTreeNodeFlags_AllowOverlap) : ImGui::CollapsingHeader(buf, ImGuiTreeNodeFlags_Leaf | ImGuiTreeNodeFlags_AllowOverlap);
 
@@ -404,8 +411,9 @@ void PluginModule::DrawSettingsInternal()
             if (ImGui::Button(buf)) {
                 if (!plugin->instance || plugin->terminating || !plugin->initialized) {
                     const auto filename = plugin->path.filename().string();
-                    if (!std::ranges::contains(configured_plugin_names, filename)) configured_plugin_names.push_back(filename);
-                    LoadPlugin(plugin);
+                    if (LoadPlugin(plugin) && !std::ranges::contains(configured_plugin_names, filename)) {
+                        configured_plugin_names.push_back(filename);
+                    }
                 }
                 else {
                     std::erase(configured_plugin_names, plugin->path.filename().string());
@@ -541,34 +549,34 @@ void PluginModule::LoadSettings(SettingsDoc& doc, ToolboxIni* legacy)
         ToolboxUIElement::LoadSettings(doc, legacy);
     }
     std::string error;
-    if (!GlobalSettings::EnsurePluginsLoaded(doc, legacy, &error)) Log::Warning("Unable to load global plugin settings: %s", error.c_str());
+    if (!GlobalSettings::EnsurePluginsLoaded(&error)) {
+        Log::Warning("Unable to load global plugin settings: %s", error.c_str());
+        const std::scoped_lock lock(plugin_mutex);
+        startup_settings_loaded = true;
+    }
 }
 
-bool PluginModule::LoadGlobalSettings(SettingsDoc& doc, ToolboxIni* legacy)
+bool PluginModule::LoadGlobalSettings(const SettingsDoc& doc)
 {
     const std::scoped_lock lock(plugin_mutex);
     if (update_reserved) return false;
     std::vector<std::string> enabled_plugins;
-    const auto has_json = doc.Has(Name(), "enabled_plugins");
-    if (has_json && !doc.Get(Name(), "enabled_plugins", enabled_plugins)) return false;
-    if (!has_json && legacy) {
-        TNamesDepend dlls_to_load;
-        if (legacy->GetAllKeys(plugins_enabled_section, dlls_to_load)) {
-            for (const auto& entry : dlls_to_load) {
-                enabled_plugins.push_back(entry.pItem);
-            }
-        }
-    }
+    if (!doc.Get(Name(), "enabled_plugins", enabled_plugins)) return false;
     configured_plugin_names.clear();
     for (const auto& entry : enabled_plugins) {
-        const auto filename = std::filesystem::path(entry).filename().string();
+        const auto path = std::filesystem::path(entry).filename();
+        if (BuiltInPlugin(path)) {
+            Log::Error(built_in_error);
+            continue;
+        }
+        const auto filename = path.string();
         if (!filename.empty() && !std::ranges::contains(configured_plugin_names, filename)) configured_plugin_names.push_back(filename);
     }
     const auto startup = !startup_settings_loaded;
     startup_settings_loaded = true;
     for (const auto plugin : plugins_available) plugin->enabled = false;
     std::vector<Plugin*> plugins_enabled_from_settings;
-    for (const auto& entry : enabled_plugins) {
+    for (const auto& entry : configured_plugin_names) {
         const auto filename = std::filesystem::path(entry).filename();
         auto matching_plugins = std::views::filter(plugins_available, [filename](auto plugin) {
             return plugin->path.filename() == filename;
@@ -665,16 +673,17 @@ void PluginModule::Terminate()
     GlobalSettings::InvalidatePlugins();
 }
 
-std::vector<Gwrl::Artifact> PluginModule::Inventory(const bool refresh)
+std::vector<Gwrl::Artifact> PluginModule::LegacyInventory()
 {
-    std::scoped_lock lock(plugin_mutex);
+    // A combined update begun by 8.33.9 must verify sidecars without loading either retired plugin.
     std::vector<Gwrl::Artifact> result;
-    for (const auto plugin : plugins_available) {
-        if (plugin->sha256.empty() || (refresh && !plugin->dll && !plugin->terminating)) plugin->sha256 = Gwrl::FileSha256(plugin->path);
-        result.push_back({plugin->path.filename().string(), plugin->version, plugin->abi,
-            plugin->sha256,
-            TextUtils::WStringToString(plugin->path.wstring()),
-            plugin->terminating ? "unloading" : plugin->initialized ? "loaded" : plugin->dll ? "loading" : "unloaded", plugin->enabled});
+    for (const auto name : {L"DBBox.dll", L"SCTracker.dll"}) {
+        Plugin plugin(Resources::GetPath(L"plugins", name));
+        plugin.sha256 = Gwrl::FileSha256(plugin.path);
+        if (!Gwrl::IsSha256(plugin.sha256)) continue;
+        const auto manifest = ReadManifest(plugin);
+        result.push_back({plugin.path.filename().string(), manifest.version, manifest.toolbox_abi,
+            plugin.sha256, TextUtils::WStringToString(plugin.path.wstring()), "unloaded", false});
     }
     return result;
 }

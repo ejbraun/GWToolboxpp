@@ -54,7 +54,7 @@ add_library(gwca_native OBJECT
     TradeMgr.cpp
     UI.cpp)
 target_compile_features(gwca_native PUBLIC cxx_std_20)
-target_compile_definitions(gwca_native PUBLIC GWCA_NATIVE PRIVATE GWCA_BUILD_EXPORTS NOMINMAX WIN32_LEAN_AND_MEAN)
+target_compile_definitions(gwca_native PRIVATE GWCA_BUILD_EXPORTS NOMINMAX WIN32_LEAN_AND_MEAN)
 target_include_directories(gwca_native PUBLIC "${CMAKE_CURRENT_SOURCE_DIR}/../include")
 target_include_directories(gwca_native PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}" "${gwca_sdk}/include")
 target_link_libraries(gwca_native PUBLIC minhook::minhook dbghelp)
@@ -80,7 +80,7 @@ if(CMAKE_SOURCE_DIR STREQUAL CMAKE_CURRENT_SOURCE_DIR)
     add_executable(gwca_plugin_tests tests/PluginRuntime.cpp "${toolbox}/Utils/GWCAForwarder.cpp")
     target_compile_features(gwca_plugin_tests PRIVATE cxx_std_20)
     target_include_directories(gwca_plugin_tests PRIVATE "${toolbox}" "${gwca_sdk}/include")
-    target_compile_definitions(gwca_plugin_tests PRIVATE GWCA_NATIVE NOMINMAX WIN32_LEAN_AND_MEAN)
+    target_compile_definitions(gwca_plugin_tests PRIVATE NOMINMAX WIN32_LEAN_AND_MEAN)
     add_dependencies(gwca_plugin_tests gwca_test_host gwca_test_plugin gwca_legacy_plugin)
     add_test(NAME gwca_plugins COMMAND gwca_plugin_tests "$<TARGET_FILE:gwca_test_host>" "$<TARGET_FILE:gwca_test_plugin>"
         "$<TARGET_FILE:gwca_legacy_plugin>")

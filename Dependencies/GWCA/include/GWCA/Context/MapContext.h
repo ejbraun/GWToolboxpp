@@ -20,7 +20,6 @@ namespace GW {
 
     typedef Array<PathingMap> PathingMapArray;
 
-#ifdef GWCA_NATIVE
     struct PropTextureCallback {
         /* +h0000 */ void* context;
         /* +h0004 */ void* function; // called with one of the prop's model textures, the context and a flag (FUN_0073c450)
@@ -45,17 +44,6 @@ namespace GW {
     static_assert(offsetof(PropsContext, propArray) == 0x194, "struct PropsContext has incorrect layout");
     static_assert(offsetof(PropsContext, animated_props) == 0x1E4, "struct PropsContext has incorrect layout");
     static_assert(sizeof(PropsContext) == 0x228, "struct PropsContext has incorrect size");
-#else
-    struct PropsContext {
-        /* +h0000 */ uint32_t pad1[0x1b];
-        /* +h006C */ Array<TList<PropByType>> propsByType;
-        /* +h007C */ uint32_t h007C[0xa];
-        /* +h00A4 */ Array<PropModelInfo> propModels;
-        /* +h00B4 */ uint32_t h00B4[0x38];
-        /* +h0194 */ Array<MapProp*> propArray;
-    };
-    static_assert(sizeof(PropsContext) == 0x1A4, "struct PropsContext has incorrect size");
-#endif
     struct MapStaticData {
         /* +h0000 */ uint32_t h0000;
         /* +h0004 */ uint32_t h0004;

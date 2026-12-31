@@ -19,7 +19,6 @@
 
 #include <Logger.h>
 #include <Utils/GuiUtils.h>
-#include <Utils/GWCACompatibility.h>
 
 #include <Modules/Resources.h>
 #include <Windows/PacketLoggerWindow.h>
@@ -250,7 +249,7 @@ namespace {
 
         // Copy gs handler array; we're going to swap out m_buffer.
         memcpy(&game_server_handler, original_handler_arr, sizeof(*original_handler_arr));
-        packet_count = std::min(GWCACompatibility::LegacyPacketCount(game_server_handler.size()), static_cast<uint32_t>(packet_max));
+        packet_count = std::min(static_cast<uint32_t>(game_server_handler.size()), static_cast<uint32_t>(packet_max));
 
 
         ignored_packets[12] = true;
@@ -563,7 +562,7 @@ void PacketLoggerWindow::PacketHandler(GW::HookStatus* status, GW::Packet::StoC:
         return;
     }
     //if (packet->header == 95) return true;
-    const auto native_header = GWCACompatibility::NativePacketHeader(packet->header);
+    const auto native_header = packet->header;
     if (native_header >= game_server_handler.size()) {
         return;
     }
@@ -773,7 +772,7 @@ void PacketLoggerWindow::Draw(IDirect3DDevice9*)
                 ignored_packets[i] = p;
             }
             if (ImGui::IsItemHovered()) {
-                TooltipHandlerInfo(game_server_handler[GWCACompatibility::NativePacketHeader(i)]);
+                TooltipHandlerInfo(game_server_handler[i]);
             }
         }
     }
@@ -804,7 +803,7 @@ void PacketLoggerWindow::Draw(IDirect3DDevice9*)
                 blocked_packets[i] = p;
             }
             if (ImGui::IsItemHovered()) {
-                TooltipHandlerInfo(game_server_handler[GWCACompatibility::NativePacketHeader(i)]);
+                TooltipHandlerInfo(game_server_handler[i]);
             }
         }
     }

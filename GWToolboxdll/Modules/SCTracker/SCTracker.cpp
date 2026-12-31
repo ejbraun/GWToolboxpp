@@ -1929,7 +1929,7 @@ void SCTracker::ProcessVoteSubmit()
     submit_request.reset();
 }
 
-// Fired once from LoadSettings (no machine key needed - GET /plugin-version is public) and again,
+// Fired before the first sync (GET /plugin-version is public) and again,
 // on demand, from the 426 handlers above if a reactive check fires before this build's own copy has
 // ever completed successfully - guarded by "if (!version_check_request)" at each call site so it
 // never stomps one already in flight.

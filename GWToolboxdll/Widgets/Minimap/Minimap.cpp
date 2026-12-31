@@ -1,7 +1,6 @@
 #include "stdafx.h"
 #include <Windows/AgentAppearanceWindow.h>
 
-#include <Utils/GWCACompatibility.h>
 
 #include <GWCA/Constants/Constants.h>
 #include <GWCA/Constants/Skills.h>
@@ -333,24 +332,24 @@ namespace {
         GW::Hook::EnterHook();
 
         compass_context = message->wParam ? *(CompassContext**)message->wParam : nullptr;
-        if (message->message_id == GWCACompatibility::NativeUIMessage(GW::UI::UIMessage::kQuestAdded)
-            || message->message_id == GWCACompatibility::NativeUIMessage(GW::UI::UIMessage::kClientActiveQuestChanged)
-            || message->message_id == GWCACompatibility::NativeUIMessage(GW::UI::UIMessage::kServerActiveQuestChanged)
-            || message->message_id == GWCACompatibility::NativeUIMessage(GW::UI::UIMessage::kUnknownQuestRelated)) {
+        if (message->message_id == GW::UI::UIMessage::kQuestAdded
+            || message->message_id == GW::UI::UIMessage::kClientActiveQuestChanged
+            || message->message_id == GW::UI::UIMessage::kServerActiveQuestChanged
+            || message->message_id == GW::UI::UIMessage::kUnknownQuestRelated) {
             if (!hide_compass_quest_marker) {
                 OnCompassFrame_UICallback_Ret(message, wParam, lParam);
             }
             else {
                 const auto prev = message->message_id;
-                message->message_id = GWCACompatibility::NativeUIMessage(GW::UI::UIMessage::kQuestRemoved);
+                message->message_id = GW::UI::UIMessage::kQuestRemoved;
                 OnCompassFrame_UICallback_Ret(message, wParam, lParam);
                 message->message_id = prev;
             }
             GW::Hook::LeaveHook();
             return;
         }
-        const auto ping = message->message_id == GWCACompatibility::NativeUIMessage(GW::UI::UIMessage::kCompassPing);
-        const auto draw = message->message_id == GWCACompatibility::NativeUIMessage(GW::UI::UIMessage::kCompassDraw);
+        const auto ping = message->message_id == GW::UI::UIMessage::kCompassPing;
+        const auto draw = message->message_id == GW::UI::UIMessage::kCompassDraw;
         if (ping || draw) {
             auto hide = hide_compass_pings;
             if (draw && wParam) {

@@ -1,4 +1,3 @@
-#ifdef GWCA_NATIVE
 #include "GWCAForwarder.h"
 
 #include <Utils/FilePersistence.h>
@@ -95,4 +94,3 @@ void GWCAForwarder::Unload()
 {
     if (forwarder && FreeLibrary(forwarder)) forwarder = nullptr;
 }
-#endif

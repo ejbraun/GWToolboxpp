@@ -2,7 +2,6 @@
 from pathlib import Path
 import hashlib
 import json
-import re
 import subprocess
 import sys
 
@@ -12,8 +11,7 @@ target = Path(destination)
 target.parent.mkdir(parents=True, exist_ok=True)
 
 # 4.8.10 and the pinned 4.8.5 image export the same decorated C++ names.
-dump = subprocess.check_output([linker, "/dump", "/exports", root / "bin/gwca.dll"])
-legacy = sorted(re.findall(r"^\s*\d+\s+[0-9A-Fa-f]+\s+[0-9A-Fa-f]{8}\s+(\S+)", dump.decode("ascii", "replace"), re.M))
+legacy = (root / "native/LegacyExports.txt").read_text(encoding="ascii").splitlines()
 digest = hashlib.sha256("\n".join(legacy).encode("ascii")).hexdigest()
 if digest != "6bca86343375ff056bc98d4bc2e8976c69e28a140c2f67ab647ccb3ec0317b6e":
     raise SystemExit(f"Unexpected legacy GWCA export list ({len(legacy)} names)")

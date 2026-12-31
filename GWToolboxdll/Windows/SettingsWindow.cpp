@@ -550,7 +550,7 @@ void SettingsWindow::Draw(IDirect3DDevice9*)
         };
         const auto draw_sections = [&](const CachedSections& cache) {
             for (const auto& s : cache.sections) {
-                if (s == "Third Party Integration") DrawSettingsSection("ToS");
+                if (s == "Third Party Integrations") DrawSettingsSection("ToS");
                 DrawSettingsSection(s.c_str());
             }
         };

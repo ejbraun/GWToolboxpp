@@ -411,10 +411,8 @@ namespace GW {
 			kMessage_0x10000110,                     // 0x10000110
 			kMapChange,                              // 0x10000111, wparam = map id
 			kMessage_0x10000112,                     // 0x10000112
-#ifdef GWCA_NATIVE
 			// The comments below retain 4.8.5.0 numbering. The native client inserted three events.
 			kAttribBtnRelated,
-#endif
 			kMessage_0x10000113,                     // 0x10000113
 			kMessage_0x10000114,                     // 0x10000114
 			kCalledTargetChange,                     // 0x10000115, wparam = { player_number, target_id }
@@ -467,9 +465,7 @@ namespace GW {
 			kPreBuildLoginScene,                     // 0x10000144, Called with no args right before login scene is drawn
 			kMessage_0x10000145,                     // 0x10000145
 			kMessage_0x10000146,                     // 0x10000146
-#ifdef GWCA_NATIVE
 			kProximityInteractionRelated_1,
-#endif
 			kMessage_0x10000147,                     // 0x10000147
 			kMessage_0x10000148,                     // 0x10000148
 			kMessage_0x10000149,                     // 0x10000149
@@ -526,9 +522,7 @@ namespace GW {
 			kMessage_0x10000178_3,                   // 0x1000017c, added to GW 2026-02-26
 			kDestroyUIPositionOverlay,               // 0x1000017d
 			kEnableUIPositionOverlay,                // 0x1000017e, wparam = uint32_t enable
-#ifdef GWCA_NATIVE
 			kProximityInteractionRelated_2,
-#endif
 			kMessage_0x1000017b,                     // 0x1000017f
 			kGuildHall,                              // 0x10000180, wparam = gh key (uint32_t[4])
 			kMessage_0x1000017d,                     // 0x10000181
@@ -642,14 +636,10 @@ namespace GW {
 			kChatLinkClicked = 0x30000000 | 0x25     // 0x30000025, wparam = UIPacket::kChatLinkClicked. Triggered when the player clicks an <a> link in chat, e.g. build code
 		};
 
-#ifdef GWCA_NATIVE
 		static_assert(static_cast<uint32_t>(UIMessage::kAttribBtnRelated) == 0x10000113);
 		static_assert(static_cast<uint32_t>(UIMessage::kProximityInteractionRelated_1) == 0x10000148);
 		static_assert(static_cast<uint32_t>(UIMessage::kProximityInteractionRelated_2) == 0x10000181);
 		static_assert(static_cast<uint32_t>(UIMessage::kOpenTemplate) == 0x100001d1);
-#else
-		static_assert(GW::UI::UIMessage::kOpenTemplate == (GW::UI::UIMessage)0x100001ce);
-#endif
 
 		namespace UIPacket {
 			struct kUIFeatureChanged {

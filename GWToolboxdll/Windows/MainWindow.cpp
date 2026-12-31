@@ -6,6 +6,7 @@
 
 #include <Windows/MainWindow.h>
 #include <Modules/PluginModule.h>
+#include <Modules/BuiltInModule.h>
 #include <Modules/SCTools.h>
 
 
@@ -94,6 +95,9 @@ void MainWindow::Draw(IDirect3DDevice9*)
         bool drawn = false;
         auto menu_plugins = PluginModule::GetPlugins();
         SCTools::Instance().AppendMenuFeatures(menu_plugins);
+        for (const auto& module : BuiltInModule::All()) {
+            if (const auto item = module.MenuFeature()) menu_plugins.push_back(item);
+        }
         std::erase_if(menu_plugins, [](ToolboxPlugin* p) {
             return !p || !p->GetVisiblePtr() || !p->ShowInMainMenu();
         });

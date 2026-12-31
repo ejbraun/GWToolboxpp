@@ -8,7 +8,7 @@ class ToolboxIni;
 class GlobalSettings final {
 public:
     static bool EnsureModulesLoaded(SettingsDoc& profile, ToolboxIni* legacy, std::string* error = nullptr);
-    static bool EnsurePluginsLoaded(SettingsDoc& profile, ToolboxIni* legacy, std::string* error = nullptr);
+    static bool EnsurePluginsLoaded(std::string* error = nullptr, bool force = false);
     static bool EnsureHotkeysLoaded(SettingsDoc& profile, ToolboxIni* legacy, std::string* error = nullptr);
 
     static bool Save(std::string* error = nullptr);

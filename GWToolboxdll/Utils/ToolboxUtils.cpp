@@ -1,6 +1,5 @@
 #include "stdafx.h"
 
-#include <Utils/GWCACompatibility.h>
 
 #include <GWCA/Context/CharContext.h>
 #include <GWCA/Context/PartyContext.h>
@@ -436,7 +435,7 @@ namespace GW {
         const wchar_t* GetAccountEmail()
         {
             const auto c = GetCharContext();
-            return c ? GWCACompatibility::PlayerEmail(*c) : nullptr;
+            return c ? c->player_email : nullptr;
         }
 
         const UUID* GetPortalAccountUuid()

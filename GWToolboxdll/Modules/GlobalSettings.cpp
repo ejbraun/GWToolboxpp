@@ -12,6 +12,7 @@
 #include <Modules/ToolboxSettings.h>
 #include <ToolboxIni.h>
 #include <Utils/SettingsDoc.h>
+#include <Utils/ExtendedSettings.h>
 #include <Windows/HotkeysWindow.h>
 
 #include "GlobalSettings.h"
@@ -19,7 +20,7 @@
 namespace {
     constexpr auto global_folder = L"global";
     constexpr auto modules_filename = L"modules.json";
-    constexpr auto plugins_filename = L"plugins.json";
+    SettingsDoc plugin_settings;
     constexpr auto hotkeys_filename = L"hotkeys.json";
 
     std::recursive_mutex global_settings_mutex;
@@ -119,21 +120,20 @@ bool GlobalSettings::EnsureModulesLoaded(SettingsDoc& profile, ToolboxIni* legac
     );
 }
 
-bool GlobalSettings::EnsurePluginsLoaded(SettingsDoc& profile, ToolboxIni* legacy, std::string* error)
+bool GlobalSettings::EnsurePluginsLoaded(std::string* error, const bool force)
 {
-    return EnsureDomainLoaded(
-        "plugin", GlobalPath(plugins_filename), profile, legacy, false, plugins_loaded,
-        [](const SettingsDoc& doc) {
-            return doc.Has("Plugins", "enabled_plugins");
-        },
-        [](SettingsDoc& doc, ToolboxIni* ini) {
-            return PluginModule::Instance().LoadGlobalSettings(doc, ini);
-        },
-        [](SettingsDoc& doc) {
-            PluginModule::Instance().SaveGlobalSettings(doc);
-        },
-        error
-    );
+    const std::scoped_lock lock(global_settings_mutex);
+    if (plugins_loaded.load(std::memory_order_acquire) && !force) return true;
+    SettingsDoc settings;
+    ToolboxIni unused;
+    if (!ExtendedSettings::Load(Resources::GetPath(L"plugins"), "Plugins", settings, unused)
+        || !PluginModule::Instance().LoadGlobalSettings(settings)) {
+        SetError(error, "Unable to read plugin choices from GWTBExtended.json");
+        return false;
+    }
+    plugin_settings = std::move(settings);
+    plugins_loaded.store(true, std::memory_order_release);
+    return true;
 }
 
 bool GlobalSettings::EnsureHotkeysLoaded(SettingsDoc& profile, ToolboxIni* legacy, std::string* error)
@@ -168,13 +168,10 @@ bool GlobalSettings::SavePlugins(std::string* error)
 {
     const std::scoped_lock lock(global_settings_mutex);
     if (!plugins_loaded.load(std::memory_order_acquire)) return true;
-    return SaveDomain(
-        "plugin", GlobalPath(plugins_filename), plugins_loaded,
-        [](SettingsDoc& doc) {
-            PluginModule::Instance().SaveGlobalSettings(doc);
-        },
-        error
-    );
+    PluginModule::Instance().SaveGlobalSettings(plugin_settings);
+    if (ExtendedSettings::Save("Plugins", plugin_settings)) return true;
+    SetError(error, "Unable to save plugin choices to GWTBExtended.json");
+    return false;
 }
 
 bool GlobalSettings::SaveHotkeys(std::string* error)
@@ -238,20 +235,7 @@ bool GlobalSettings::Load(std::string* error)
 
     if (GWToolbox::IsModuleEnabled(&PluginModule::Instance()) && plugin_was_enabled) {
         domain_error.clear();
-        success = EnsureDomainLoaded(
-                      "plugin", GlobalPath(plugins_filename), *profile, legacy, true, plugins_loaded,
-                      [](const SettingsDoc& doc) {
-                          return doc.Has("Plugins", "enabled_plugins");
-                      },
-                      [](SettingsDoc& doc, ToolboxIni* ini) {
-                          return PluginModule::Instance().LoadGlobalSettings(doc, ini);
-                      },
-                      [](SettingsDoc& doc) {
-                          PluginModule::Instance().SaveGlobalSettings(doc);
-                      },
-                      &domain_error
-                  ) &&
-                  success;
+        success = EnsurePluginsLoaded(&domain_error, true) && success;
         AppendError(combined, domain_error);
     }
     if (GWToolbox::IsModuleEnabled(&HotkeysWindow::Instance()) && hotkeys_were_enabled) {
@@ -289,12 +273,6 @@ void GlobalSettings::StripProfilePayloads(SettingsDoc& profile)
             return doc.GetStruct("Toolbox Modules", values);
         })) {
         ToolboxSettings::RemoveGlobalSettings(profile);
-    }
-    if (persisted(plugins_loaded.load(std::memory_order_acquire), GlobalPath(plugins_filename), [](const SettingsDoc& doc) {
-            std::vector<std::string> values;
-            return doc.Get("Plugins", "enabled_plugins", values);
-        })) {
-        profile.EraseKey("Plugins", "enabled_plugins");
     }
     if (persisted(hotkeys_loaded.load(std::memory_order_acquire), GlobalPath(hotkeys_filename), [](const SettingsDoc& doc) {
             std::vector<HotkeysWindow::HotkeyEntry> values;

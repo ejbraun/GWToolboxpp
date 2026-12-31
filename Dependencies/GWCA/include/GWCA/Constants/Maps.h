@@ -900,11 +900,7 @@ namespace GW {
             Forsaken_Tunnels_Level2,
             Forsaken_Tunnels_Level3, 
 
-#ifdef GWCA_NATIVE
             Count = 0x382,
-#else
-            Count = 0x373,
-#endif
         };
     }
 }

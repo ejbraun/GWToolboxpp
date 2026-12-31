@@ -1,6 +1,5 @@
 #include "stdafx.h"
 
-#include <Utils/GWCACompatibility.h>
 
 #include <GWCA/Utilities/MemoryPatcher.h>
 #include <GWCA/Utilities/Scanner.h>
@@ -1258,9 +1257,9 @@ namespace {
     {
         if (ImGui::Button("Open Advanced Audio Window")) {
             GW::GameThread::Enqueue([] {
-                GWCACompatibility::PlayerFlags(*GW::GetCharContext()) |= 0x8;
+                GW::GetCharContext()->player_flags |= 0x8;
                 GW::UI::Keypress(static_cast<GW::UI::ControlAction>(0x24));
-                GWCACompatibility::PlayerFlags(*GW::GetCharContext()) ^= 0x8;
+                GW::GetCharContext()->player_flags ^= 0x8;
             });
         }
     }

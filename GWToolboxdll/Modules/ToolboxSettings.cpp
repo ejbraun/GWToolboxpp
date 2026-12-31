@@ -49,6 +49,7 @@
 #include <Modules/PriceCheckerModule.h>
 #include <Modules/ResignLogModule.h>
 #include <Modules/SCTools.h>
+#include <Modules/BuiltInModule.h>
 #include <Modules/TexmodModule.h>
 #include <Modules/SplashScreenModule.h>
 #include <Modules/TextToSpeechModule.h>
@@ -152,7 +153,9 @@ namespace {
         ToolboxModule* toolbox_module;
         const char* name;
         bool enabled;
+        const char* legacy_id = nullptr;
 
+        ModuleToggle(BuiltInModule& m) : toolbox_module(&m), name(m.Name()), enabled(false), legacy_id(m.LegacyId()) {}
         ModuleToggle(ToolboxModule& m, const bool _enabled = true) : toolbox_module(&m), name(m.Name()), enabled(_enabled) {}
     };
 
@@ -176,121 +179,125 @@ namespace {
 
     constexpr const char* modules_ini_section = "Toolbox Modules";
 
-    std::vector<ModuleToggle> optional_modules = {
+    auto optional_modules = [] {
+        std::vector<ModuleToggle> modules = {
 #if USE_OBFUSCATOR
-        Obfuscator::Instance(),
+            Obfuscator::Instance(),
 #endif
-        PluginModule::Instance(),
-        BackupModule::Instance(),
-        ChatFilter::Instance(),
-        ItemDrops::Instance(),
-        PartyWindowModule::Instance(),
-        //HeroPanelPositionModule::Instance(),
-        ToastNotifications::Instance(),
-        {DialogsWindow::Instance(), false},
-        {SCTools::Instance(), false},
-        {SkinChanger::Instance(), false},
-        DiscordModule::Instance(),
-        TwitchModule::Instance(),
-        TeamspeakModule::Instance(),
-        Teamspeak5Module::Instance(),
-        ObserverModule::Instance(),
-        HintsModule::Instance(),
-        MouseFix::Instance(),
-        KeyboardLanguageFix::Instance(),
-        GuildWarsSettingsModule::Instance(),
-        PriceCheckerModule::Instance(),
-        ItemTooltipModule::Instance(),
-        ResignLogModule::Instance(),
-        PathfindingWindow::Instance(),
-        QuestModule::Instance(),
+            PluginModule::Instance(),
+            BackupModule::Instance(),
+            ChatFilter::Instance(),
+            ItemDrops::Instance(),
+            PartyWindowModule::Instance(),
+            //HeroPanelPositionModule::Instance(),
+            ToastNotifications::Instance(),
+            {DialogsWindow::Instance(), false},
+            {SCTools::Instance(), false},
+            {SkinChanger::Instance(), false},
+            DiscordModule::Instance(),
+            TwitchModule::Instance(),
+            TeamspeakModule::Instance(),
+            Teamspeak5Module::Instance(),
+            ObserverModule::Instance(),
+            HintsModule::Instance(),
+            MouseFix::Instance(),
+            KeyboardLanguageFix::Instance(),
+            GuildWarsSettingsModule::Instance(),
+            PriceCheckerModule::Instance(),
+            ItemTooltipModule::Instance(),
+            ResignLogModule::Instance(),
+            PathfindingWindow::Instance(),
+            QuestModule::Instance(),
 #ifdef _DEBUG
-        TestHarness::Instance(),
+            TestHarness::Instance(),
 #endif
-        VanquishMapOverlayWidget::Instance(),
-        PartyBroadcast::Instance(),
-        CodeOptimiserModule::Instance(),
+            VanquishMapOverlayWidget::Instance(),
+            PartyBroadcast::Instance(),
+            CodeOptimiserModule::Instance(),
 #if 0
-        ExtraWeaponSets::Instance(),
+            ExtraWeaponSets::Instance(),
 #endif
-        {TextToSpeechModule::Instance(), false},
-        FpsFix::Instance(),
-        GamepadModule::Instance(),
-        CameraUnlockModule::Instance(),
-        TimerWidget::Instance(),
-        HealthWidget::Instance(),
-        SkillbarWidget::Instance(),
-        {DistanceWidget::Instance(), false},
-        Minimap::Instance(),
-        GameWorldRenderer::Instance(),
-        {WeatherModule::Instance(), false},
-        {DangerRingsModule::Instance(), false},
-        LootBeaconsModule::Instance(),
-        {SkillRangeRingsModule::Instance(), false},
+            {TextToSpeechModule::Instance(), false},
+            FpsFix::Instance(),
+            GamepadModule::Instance(),
+            CameraUnlockModule::Instance(),
+            TimerWidget::Instance(),
+            HealthWidget::Instance(),
+            SkillbarWidget::Instance(),
+            {DistanceWidget::Instance(), false},
+            Minimap::Instance(),
+            GameWorldRenderer::Instance(),
+            {WeatherModule::Instance(), false},
+            {DangerRingsModule::Instance(), false},
+            LootBeaconsModule::Instance(),
+            {SkillRangeRingsModule::Instance(), false},
 #ifdef _DEBUG
-        {RiverModule::Instance(), false},
+            {RiverModule::Instance(), false},
 #endif
-        CartographerWidget::Instance(),
-        PartyDamage::Instance(),
-        BondsWidget::Instance(),
-        ClockWidget::Instance(),
-        FpsWidget::Instance(),
-        GoldWidget::Instance(),
-        VanquishWidget::Instance(),
-        ExploitableCorpseWidget::Instance(),
-        AlcoholWidget::Instance(),
-        WorldMapWidget::Instance(),
-        EffectsMonitorWidget::Instance(),
-        LatencyWidget::Instance(),
-        SkillMonitorWidget::Instance(),
-        MissionMapWidget::Instance(),
+            CartographerWidget::Instance(),
+            PartyDamage::Instance(),
+            BondsWidget::Instance(),
+            ClockWidget::Instance(),
+            FpsWidget::Instance(),
+            GoldWidget::Instance(),
+            VanquishWidget::Instance(),
+            ExploitableCorpseWidget::Instance(),
+            AlcoholWidget::Instance(),
+            WorldMapWidget::Instance(),
+            EffectsMonitorWidget::Instance(),
+            LatencyWidget::Instance(),
+            SkillMonitorWidget::Instance(),
+            MissionMapWidget::Instance(),
 #if _DEBUG
-        InventoryOverlayWidget::Instance(),
+            InventoryOverlayWidget::Instance(),
 #endif
-        ActiveQuestWidget::Instance(),
-        TitleTrackerWidget::Instance(),
-        BountyKillTrackerWidget::Instance(),
-        PconsWindow::Instance(),
-        HotkeysWindow::Instance(),
-        BuildsWindow::Instance(),
-        HeroBuildsWindow::Instance(),
-        TravelWindow::Instance(),
-        InfoWindow::Instance(),
-        MaterialsWindow::Instance(),
-        TradeWindow::Instance(),
-        NotePadWindow::Instance(),
-        ObjectiveTimerWindow::Instance(),
-        FactionLeaderboardWindow::Instance(),
-        DailyQuests::Instance(),
-        FriendListWindow::Instance(),
-        ObserverPlayerWindow::Instance(),
-        ObserverTargetWindow::Instance(),
-        ObserverPartyWindow::Instance(),
-        ObserverExportWindow::Instance(),
-        CompletionWindow::Instance(),
-        RerollWindow::Instance(),
-        PartyStatisticsWindow::Instance(),
-        DupingWindow::Instance(),
-        ArmoryWindow::Instance(),
-        PlaybookWidget::Instance(),
-        PlaybooksWindow::Instance(),
-        {EnvironmentAndLightingWindow::Instance(), false},
-        EnemyWindow::Instance(),
-        TargetInfoWindow::Instance(),
-        DropTrackerWindow::Instance(),
-        GWMarketWindow::Instance(),
-        InventorySorting::Instance(),
+            ActiveQuestWidget::Instance(),
+            TitleTrackerWidget::Instance(),
+            BountyKillTrackerWidget::Instance(),
+            PconsWindow::Instance(),
+            HotkeysWindow::Instance(),
+            BuildsWindow::Instance(),
+            HeroBuildsWindow::Instance(),
+            TravelWindow::Instance(),
+            InfoWindow::Instance(),
+            MaterialsWindow::Instance(),
+            TradeWindow::Instance(),
+            NotePadWindow::Instance(),
+            ObjectiveTimerWindow::Instance(),
+            FactionLeaderboardWindow::Instance(),
+            DailyQuests::Instance(),
+            FriendListWindow::Instance(),
+            ObserverPlayerWindow::Instance(),
+            ObserverTargetWindow::Instance(),
+            ObserverPartyWindow::Instance(),
+            ObserverExportWindow::Instance(),
+            CompletionWindow::Instance(),
+            RerollWindow::Instance(),
+            PartyStatisticsWindow::Instance(),
+            DupingWindow::Instance(),
+            ArmoryWindow::Instance(),
+            PlaybookWidget::Instance(),
+            PlaybooksWindow::Instance(),
+            {EnvironmentAndLightingWindow::Instance(), false},
+            EnemyWindow::Instance(),
+            TargetInfoWindow::Instance(),
+            DropTrackerWindow::Instance(),
+            GWMarketWindow::Instance(),
+            InventorySorting::Instance(),
 #ifdef _DEBUG
-        {PlaystyleRestrictionsWindow::Instance(), false},
+            {PlaystyleRestrictionsWindow::Instance(), false},
 #endif
-        FavorTracker::Instance(),
-        LoginModule::Instance(),
-        {AccountInventoryWindow::Instance(), false},
-        {PerformanceWindow::Instance(), false},
-        TexmodModule::Instance(),
-        {SplashScreenModule::Instance(), false}
-    };
+            FavorTracker::Instance(),
+            LoginModule::Instance(),
+            {AccountInventoryWindow::Instance(), false},
+            {PerformanceWindow::Instance(), false},
+            TexmodModule::Instance(),
+            {SplashScreenModule::Instance(), false}
+        };
 
+        for (auto& module : BuiltInModule::All()) modules.emplace_back(module);
+        return modules;
+    }();
     bool modules_sorted = false;
 } // namespace
 
@@ -470,6 +477,9 @@ bool ToolboxSettings::LoadGlobalSettings(SettingsDoc& doc, ToolboxIni* legacy)
         const auto found = enabled_modules.find(m.name);
         if (found != enabled_modules.end()) {
             m.enabled = found->second;
+        }
+        else if (m.legacy_id) {
+            m.enabled = WasEnabledInDBBox(m.legacy_id);
         }
         else if (m.toolbox_module == &DialogsWindow::Instance() || m.toolbox_module == &SkinChanger::Instance()) {
             m.enabled = WasEnabledInDBBox(m.name);

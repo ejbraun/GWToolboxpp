@@ -4,7 +4,7 @@ function(embed_gwca_forwarder target)
     set(resource "${CMAKE_CURRENT_BINARY_DIR}/compatibility/gwca.rc")
     add_custom_command(OUTPUT "${forwarder}"
         COMMAND "${Python3_EXECUTABLE}" "${native}/GenerateForwarder.py" "${CMAKE_LINKER}" "${forwarder}"
-        DEPENDS "${native}/GenerateForwarder.py" "${native}/../sdk/exports.json" "${native}/../bin/gwca.dll"
+        DEPENDS "${native}/GenerateForwarder.py" "${native}/../sdk/exports.json" "${native}/LegacyExports.txt"
         BYPRODUCTS "${CMAKE_CURRENT_BINARY_DIR}/compatibility/gwca.def"
         VERBATIM)
     file(CONFIGURE OUTPUT "${resource}" CONTENT

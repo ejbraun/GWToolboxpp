@@ -1,6 +1,5 @@
 #include "stdafx.h"
 
-#include <Utils/GWCACompatibility.h>
 
 #include <GWCA/Utilities/Hooker.h>
 #include <GWCA/Utilities/Scanner.h>
@@ -951,25 +950,25 @@ namespace {
         static bool game_master_mode = false;
         if (ImGui::Checkbox("Game Master Mode", &game_master_mode)) {
             if (game_master_mode) {
-                GWCACompatibility::PlayerFlags(*GW::GetCharContext()) |= 0x8;
+                GW::GetCharContext()->player_flags |= 0x8;
             }
             else {
-                GWCACompatibility::PlayerFlags(*GW::GetCharContext()) ^= 0x8;
+                GW::GetCharContext()->player_flags ^= 0x8;
             }
         }
         if (ImGui::Button("Open Text Dev Window")) {
             GW::GameThread::Enqueue([] {
-                GWCACompatibility::PlayerFlags(*GW::GetCharContext()) |= 0x8;
+                GW::GetCharContext()->player_flags |= 0x8;
                 GW::UI::UIPacket::kKeyAction packet;
                 packet.gw_key = (GW::UI::ControlAction)0x25;
                 packet.state_flags = 0x6; // Ctrl and shift
                 GW::UI::SendFrameUIMessage(GW::UI::GetChildFrame(GW::UI::GetFrameByLabel(L"Game"), 6), GW::UI::UIMessage::kKeyDown, &packet);
-                GWCACompatibility::PlayerFlags(*GW::GetCharContext()) ^= 0x8;
+                GW::GetCharContext()->player_flags ^= 0x8;
             });
         }
         if (ImGui::Button("Open GM Start Menu?")) {
             GW::GameThread::Enqueue([] {
-                GWCACompatibility::PlayerFlags(*GW::GetCharContext()) |= 0x8;
+                GW::GetCharContext()->player_flags |= 0x8;
                 GW::UI::SendUIMessage((GW::UI::UIMessage)0x1000008a, 0, 0);
                 // GW::GetCharContext()->player_flags ^= 0x8;
             });

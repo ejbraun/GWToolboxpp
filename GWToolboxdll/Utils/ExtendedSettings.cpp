@@ -15,28 +15,29 @@
 namespace {
     namespace fs = std::filesystem;
 
+    enum class Source { Original, Added, Bundle, External };
     struct Feature {
         const char* name;
         const char* category;
-        const char* dbbox_id = nullptr;
+        Source source = Source::Original;
     };
 
-    constexpr Feature party_reorder{"PartyReorder", "PartyReorder"};
-    constexpr Feature external_plugins{"Plugins", "Plugins"};
+    constexpr Feature party_reorder{"PartyReorder", "PartyReorder", Source::Added};
+    constexpr Feature external_plugins{"Plugins", "Plugins", Source::External};
     constexpr Feature features[] = {
         {"SCTools", "SCTools"}, {"Armor Swap", "ArmorSwap"}, {"ProjectileIndicator", "ProjectileIndicator"},
         {"Slowload", "Slowload"}, {"Shadowstep Predictor", "ShadowstepPredictor"}, {"SpeedrunScriptingTools", "SST"},
         {"TargetDetector", "TargetDetector"}, {"SkinChanger", "SkinChanger"}, {"Dialogs", "Dialogs"},
         {"LootNotifier", "LootNotifier"}, {"AgentPopTimer", "AgentPopTimer"}, {"DeathPenaltyTimer", "DeathPenaltyTimer"},
-        {"Heartbeat Timer", "HeartbeatPlugin"}, party_reorder, {"SCTracker", "SCTracker"},
-        {"DhuumCalculator", "DhuumCalculator", "DhuumCalculator"}, {"PitsSouls", "PitsSoulsWindow", "PitsSoulsWindow"},
-        {"Tactical Minimap", "TacticalMinimap", "TacticalMinimap"}, {"Tracker Advanced", "TrackerAdvanced", "TrackerAdvanced"},
+        {"Heartbeat Timer", "HeartbeatPlugin"}, party_reorder, {"SCTracker", "SCTracker", Source::Added},
+        {"DhuumCalculator", "DhuumCalculator", Source::Bundle}, {"PitsSouls", "PitsSoulsWindow", Source::Bundle},
+        {"Tactical Minimap", "TacticalMinimap", Source::Bundle}, {"Tracker Advanced", "TrackerAdvanced", Source::Bundle},
         external_plugins
     };
 
     constexpr std::string_view private_sections[] = {"ToS", "Agent Appearance"};
     constexpr std::string_view profile_sections[] = {"ToS", "Agent Appearance", "Game Settings", "Minimap", "Environment and Lighting"};
-    constexpr Feature profile_keys[] = {
+    constexpr std::pair<const char*, const char*> profile_keys[] = {
         {"Game Settings", "recolor_name_tags"}, {"Minimap", "spirit_extended_range_migrated"},
         {"Environment and Lighting", "low_resolution_shadows"}
     };
@@ -126,18 +127,19 @@ namespace {
         std::optional<SettingsDoc> bundle;
         std::vector<std::string> enabled;
         for (const auto& feature : features) {
+            if (feature.source == Source::Original || feature.source == Source::External) continue;
             if (extended.HasSection(feature.category)) continue;
             if (!ImportFeature(plugins, feature, extended)) return false;
             changed = true;
             const auto party = std::string_view(feature.category) == party_reorder.category;
-            if (!party && !feature.dbbox_id) continue;
+            if (!party && feature.source != Source::Bundle) continue;
             if (!bundle) {
                 if (!bundle.emplace().LoadFile(plugins / L"DBBox.json")) return false;
                 bundle->Get("DBBox", "enabled_features", enabled);
             }
             if (party && !ImportPartyReorderEnabled(*bundle, extended)) return false;
-            if (feature.dbbox_id) {
-                extended.Set(feature.category, "_initially_enabled", std::ranges::contains(enabled, feature.dbbox_id));
+            if (feature.source == Source::Bundle) {
+                extended.Set(feature.category, "_initially_enabled", std::ranges::contains(enabled, feature.category));
             }
         }
         return true;
@@ -147,7 +149,7 @@ namespace {
     {
         const auto plugins = root / L"plugins";
         for (const auto& feature : features) {
-            if (std::string_view(feature.category) == party_reorder.category) break;
+            if (feature.source != Source::Original) continue;
             if (!ImportFeature(plugins, feature, extended)) return false;
         }
         SettingsDoc bundle;

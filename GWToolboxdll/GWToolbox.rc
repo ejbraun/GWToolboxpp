@@ -97,11 +97,8 @@ END
 // RCDATA
 //
 
-#ifndef GWCA_NATIVE
-#include "gwca_embed_stamp.h"
-
-IDR_GWCA_DLL            RCDATA                  "..\\Dependencies\\GWCA\\bin\\gwca.dll"
-#endif
+IDR_TRACKER_GWAMMSC_JSON RCDATA                 "Windows\\TrackerAdvanced\\profiles\\gwammsc.json"
+IDR_TRACKER_LDOA_JSON    RCDATA                 "Windows\\TrackerAdvanced\\profiles\\ldoa.json"
 IDR_PORTAL_CONNECTIONS_JSON RCDATA              "Windows\\Pathfinding\\portal_connections.json"
 
 #endif    // English (United Kingdom) resources

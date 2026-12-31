@@ -1,13 +1,9 @@
 #include "stdafx.h"
 #include <atomic>
 
-#include <bcrypt.h>
-#pragma comment(lib, "bcrypt.lib")
-
 #include <Utf8.h>
 
 #include <GWCA/GWCA.h>
-#include <GWCA/GWCAVersion.h>
 #include <GWCA/Managers/GameThreadMgr.h>
 #include <GWCA/Utilities/Hooker.h>
 
@@ -33,7 +29,6 @@
 #include <Utils/GameWorldCompositor.h>
 #include <Utils/PropSurfaceIndex.h>
 #include <Utils/GuiUtils.h>
-#include <Utils/GWCACompatibility.h>
 #include <Utils/GWCAForwarder.h>
 #include <Utils/TeamBuild.h>
 
@@ -64,18 +59,12 @@
 #include <Utils/TextUtils.h>
 #include "Utils/FontLoader.h"
 
-#include <EmbeddedResource.h>
 #include "resource.h"
-
-#include <DelayImp.h>
 
 // declare method here as recommended by imgui
 extern IMGUI_IMPL_API LRESULT ImGui_ImplWin32_WndProcHandler(HWND hWnd, UINT msg, WPARAM wParam, LPARAM lParam);
 
 namespace {
-#ifndef GWCA_NATIVE
-    HMODULE gwcamodule = nullptr;
-#endif
     HMODULE dllmodule = nullptr;
     WNDPROC OldWndProc = nullptr;
     HWND gw_window_handle = nullptr;
@@ -187,7 +176,6 @@ namespace {
     }
     std::recursive_mutex module_management_mutex;
 
-
     GW::UI::UIInteractionCallback OnUiRoot_UICallback_Func = nullptr, OnUiRoot_UICallback_Ret = nullptr;
 
     // Hook the "Exit Game" button on logout prompt to ensure toolbox closes gracefully
@@ -264,7 +252,6 @@ namespace {
         ImGui::CreateContext();
 
         auto& io = ImGui::GetIO();
-
 
         io.MouseDrawCursor = false;
         // Toolbox owns persistence so ImGui cannot truncate a shared profile outside the config lock.
@@ -351,248 +338,6 @@ namespace {
             return std::string(lhs->SettingsName()).compare(rhs->SettingsName()) < 0;
         });
     }
-
-#ifndef GWCA_NATIVE
-    // Lowercase hex sha256 of a byte buffer; empty on failure.
-    std::string Sha256Hex(const void* data, const size_t size)
-    {
-        unsigned char hash[32];
-        if (BCryptHash(BCRYPT_SHA256_ALG_HANDLE, nullptr, 0, static_cast<PUCHAR>(const_cast<void*>(data)),
-                       static_cast<ULONG>(size), hash, sizeof(hash)) != 0)
-            return {};
-        char hex[2 * sizeof(hash) + 1];
-        for (size_t i = 0; i < sizeof(hash); ++i)
-            sprintf_s(hex + i * 2, 3, "%02x", hash[i]);
-        return hex;
-    }
-
-    std::string Sha256HexFile(const std::filesystem::path& path)
-    {
-        std::ifstream file(path, std::ios::binary);
-        if (!file) return {};
-        const std::vector<char> bytes((std::istreambuf_iterator<char>(file)), std::istreambuf_iterator<char>());
-        return Sha256Hex(bytes.data(), bytes.size());
-    }
-
-    bool ApplyGWCAHotPatches(const HMODULE module, const std::filesystem::path& dll_path)
-    {
-        // only works with 8.32-derived GWCA, any other GWCA version or hash it will skip this patch
-        constexpr auto pinned_gwca_sha256 = "b33375229bcb06e415b71246ba317966c0ec6c76f71f284bc49f1783685e1975";
-
-        struct HotPatch {
-            const char* name;
-            uintptr_t rva;
-            std::array<BYTE, 5> expected;
-            std::array<BYTE, 5> replacement;
-            size_t size;
-            DWORD old_protection = 0;
-            bool needs_write = false;
-        };
-
-        std::array patches{
-            // An older Toolbox may have left GWCA loaded with a jump that skips both agent lookups.
-            HotPatch{"restore target existence checks", 0x1913, {0xeb, 0x3c}, {0xff, 0x37}, 2},
-            // Replace each flag predicate with a non-null check; Guild Wars asserts on nonexistent target IDs.
-            HotPatch{"manual target flag bypass", 0x191d, {0xe8, 0xb3, 0x05, 0x00, 0x00}, {0x85, 0xc0, 0x0f, 0x95, 0xc0}, 5},
-            HotPatch{"auto target flag bypass", 0x193f, {0xe8, 0x91, 0x05, 0x00, 0x00}, {0x85, 0xc0, 0x0f, 0x95, 0xc0}, 5},
-            // The Game frame can be recreated after the first lookup; the cached pointer is never invalidated.
-            HotPatch{"refresh key input frame", 0x14b60, {0x75, 0x10, 0x00}, {0x90, 0x90, 0x00}, 2},
-            // Enqueue now runs inline on the game thread unless forced, collapsing key-down/up into one tick.
-            HotPatch{"defer key release", 0x16bea, {0x6a, 0x00, 0x00}, {0x6a, 0x01, 0x00}, 2}
-        };
-
-        if (!module) return false;
-        if (Sha256HexFile(dll_path) != pinned_gwca_sha256) {
-            Log::Log("[LoadGWCADll] hot-patches skipped, GWCA build incompatible");
-            return true;
-        }
-
-        auto* module_bytes = reinterpret_cast<BYTE*>(module);
-        for (auto& patch : patches) {
-            const auto* instruction = module_bytes + patch.rva;
-            if (std::memcmp(instruction, patch.replacement.data(), patch.size) == 0) continue;
-            if (std::memcmp(instruction, patch.expected.data(), patch.size) != 0) {
-                Log::Log("[LoadGWCADll] %s hot-patch validation failed at RVA 0x%zx", patch.name, patch.rva);
-                return false;
-            }
-            patch.needs_write = true;
-        }
-
-        size_t protected_count = 0;
-        for (auto& patch : patches) {
-            if (!patch.needs_write) continue;
-            if (!VirtualProtect(module_bytes + patch.rva, patch.size, PAGE_EXECUTE_READWRITE, &patch.old_protection)) {
-                const auto protect_error = GetLastError();
-                for (auto previous = patches.rbegin(); previous != patches.rend(); ++previous) {
-                    if (!previous->needs_write || !previous->old_protection) continue;
-                    DWORD ignored = 0;
-                    VirtualProtect(module_bytes + previous->rva, previous->size, previous->old_protection, &ignored);
-                }
-                Log::Log("[LoadGWCADll] VirtualProtect failed for %s hot-patch: %lu", patch.name, protect_error);
-                return false;
-            }
-            ++protected_count;
-        }
-
-        if (!protected_count) return GWCACompatibility::Initialize(module);
-
-        for (const auto& patch : patches) {
-            if (!patch.needs_write) continue;
-            std::memcpy(module_bytes + patch.rva, patch.replacement.data(), patch.size);
-        }
-
-        auto finalization_succeeded = true;
-        for (auto patch = patches.rbegin(); patch != patches.rend(); ++patch) {
-            if (!patch->needs_write) continue;
-            DWORD ignored = 0;
-            if (!VirtualProtect(module_bytes + patch->rva, patch->size, patch->old_protection, &ignored)) {
-                Log::Log("[LoadGWCADll] protection restore failed for %s hot-patch: %lu", patch->name, GetLastError());
-                finalization_succeeded = false;
-            }
-        }
-        for (const auto& patch : patches) {
-            if (!patch.needs_write) continue;
-            if (!FlushInstructionCache(GetCurrentProcess(), module_bytes + patch.rva, patch.size)) {
-                Log::Log("[LoadGWCADll] instruction cache flush failed for %s hot-patch: %lu", patch.name, GetLastError());
-                finalization_succeeded = false;
-            }
-        }
-        if (!finalization_succeeded) return false;
-
-        Log::Log("[LoadGWCADll] applied %zu GWCA hot-patches", protected_count);
-        return GWCACompatibility::Initialize(module);
-    }
-
-    bool IsValidGWCADll(const std::filesystem::path& dll_path_str, [[maybe_unused]] const EmbeddedResource& resource_dll)
-    {
-        if (!std::filesystem::exists(dll_path_str)) return false;
-
-#ifndef _DEBUG
-        // The on-disk gwca.dll must be byte-for-byte the one embedded in this build.
-        if (!resource_dll.data()) return false;
-        const std::string expected = Sha256Hex(resource_dll.data(), resource_dll.size());
-        return !expected.empty() && Sha256HexFile(dll_path_str) == expected;
-#else
-        // Debug builds have no embedded resource; fall back to a version-number check.
-        DWORD handle;
-        DWORD version_info_size = GetFileVersionInfoSizeW(dll_path_str.c_str(), &handle);
-        if (!version_info_size) return false;
-        std::vector<BYTE> version_data(version_info_size);
-        if (!GetFileVersionInfoW(dll_path_str.c_str(), handle, version_info_size, version_data.data())) return false;
-        VS_FIXEDFILEINFO* file_info;
-        UINT len;
-        if (!VerQueryValueA(version_data.data(), "\\", (LPVOID*)&file_info, &len)) return false;
-        WORD file_version_major = HIWORD(file_info->dwFileVersionMS);
-        WORD file_version_minor = LOWORD(file_info->dwFileVersionMS);
-        WORD file_version_patch = HIWORD(file_info->dwFileVersionLS);
-        return (file_version_major == GWCA::VersionMajor && file_version_minor == GWCA::VersionMinor && file_version_patch == GWCA::VersionPatch);
-#endif
-    }
-
-    void TerminateExistingGWCADll(HMODULE existing_gwca)
-    {
-        typedef void(__cdecl * GWFnVoid)();
-        const auto disable_hooks = (GWFnVoid)GetProcAddress(existing_gwca, "?DisableHooks@GW@@YAXXZ");
-        const auto terminate = (GWFnVoid)GetProcAddress(existing_gwca, "?Terminate@GW@@YAXXZ");
-        if (disable_hooks) {
-            Log::Log("[LoadGWCADll] Calling DisableHooks on old gwca.dll");
-            __try {
-                disable_hooks();
-            } __except (EXCEPTION_EXECUTE_HANDLER) {
-                Log::Log("[LoadGWCADll] DisableHooks on old gwca.dll crashed; continuing");
-            }
-        }
-        if (terminate) {
-            Log::Log("[LoadGWCADll] Calling Terminate on old gwca.dll");
-            __try {
-                terminate();
-            } __except (EXCEPTION_EXECUTE_HANDLER) {
-                Log::Log("[LoadGWCADll] Terminate on old gwca.dll crashed; continuing");
-            }
-        }
-        Sleep(160);
-        // Unload: may need multiple calls if ref count > 1
-        while (GetModuleHandleW(L"gwca.dll") == existing_gwca) {
-            if (!FreeLibrary(existing_gwca)) {
-                Log::Log("[LoadGWCADll] FreeLibrary failed for old gwca.dll: %d", GetLastError());
-                break;
-            }
-        }
-    }
-
-    HMODULE LoadGWCADll(HMODULE resource_module)
-    {
-        if (gwcamodule) return gwcamodule;
-        const auto gwca_dll_path = Resources::GetPath("gwca.dll");
-        const auto dll_path_str = gwca_dll_path.wstring();
-
-        const EmbeddedResource resource(IDR_GWCA_DLL, RT_RCDATA, resource_module);
-        if (!resource.data()) {
-            Log::Log("[LoadGWCADll] resource fail, couldn't get dll from resources");
-            return nullptr;
-        }
-
-        // If a gwca.dll is already loaded that isn't our expected version, terminate and unload it first
-        const HMODULE existing_gwca = GetModuleHandleW(L"gwca.dll");
-        if (existing_gwca) {
-            wchar_t existing_path[MAX_PATH] = {};
-            GetModuleFileNameW(existing_gwca, existing_path, MAX_PATH);
-            if (_wcsicmp(existing_path, dll_path_str.c_str()) != 0 || !IsValidGWCADll(gwca_dll_path, resource)) {
-                Log::Log("[LoadGWCADll] Found existing gwca.dll at %ls; terminating before loading correct version", existing_path);
-                TerminateExistingGWCADll(existing_gwca);
-            }
-        }
-
-        // Defender returns these from CreateFile/LoadLibrary when it blocks or quarantines a file.
-        const auto warn_if_antivirus = [](const DWORD err) {
-            if (err != ERROR_VIRUS_INFECTED && err != ERROR_VIRUS_DELETED) return;
-            std::wstring message =
-                L"Windows Defender (or another anti-virus) blocked gwca.dll, which GWToolbox needs to run.\n\n"
-                L"Add an exclusion for your GWToolbox folder in Windows Security and re-launch.";
-            std::wstring detail;
-            if (FindRecentDefenderBlock(L"gwca.dll", 15, detail))
-                message += L"\n\nWindows Defender reported:\n" + detail;
-            ShowTroubleshootingError(message, L"GWToolbox", Troubleshooting::BlockedFiles, MB_ICONERROR | MB_TOPMOST);
-        };
-
-        if (!IsValidGWCADll(gwca_dll_path, resource)) {
-            std::wstring err;
-            if (!Resources::ResourceToFile(IDR_GWCA_DLL, gwca_dll_path, err)) {
-                const DWORD code = GetLastError();
-                Log::Log("[LoadGWCADll] ResourceToFile fail: %ls (%lu)", err.c_str(), code);
-                warn_if_antivirus(code);
-            }
-            if (!IsValidGWCADll(gwca_dll_path, resource)) {
-                Log::Log("[LoadGWCADll] resource fail, GWCA not valid after replacing");
-                return nullptr;
-            }
-        }
-
-        gwcamodule = LoadLibraryW(gwca_dll_path.wstring().c_str());
-        if (!gwcamodule) {
-            const DWORD code = GetLastError();
-            Log::Log("[LoadGWCADll] LoadLibraryW fail, %lu", code);
-            warn_if_antivirus(code);
-            return nullptr;
-        }
-        if (!ApplyGWCAHotPatches(gwcamodule, gwca_dll_path)) {
-            Log::Log("[LoadGWCADll] GWCA hot-patch set failed; unloading gwca.dll");
-            FreeLibrary(gwcamodule);
-            gwcamodule = nullptr;
-            return nullptr;
-        }
-        Log::Log("[LoadGWCADll] success, module ptr %p", gwcamodule);
-        return gwcamodule;
-    }
-
-    bool UnloadGWCADll()
-    {
-        GWCACompatibility::Terminate();
-        ASSERT(!gwcamodule || FreeLibrary(gwcamodule));
-        return true;
-    }
-
-#endif
 
     bool CanRenderToolbox()
     {
@@ -848,7 +593,6 @@ namespace {
         rid[0].dwFlags = enable ? RIDEV_INPUTSINK : RIDEV_REMOVE;
         rid[0].hwndTarget = enable ? gw_window_handle : nullptr;
 
-
         // Keyboard
         rid[1].usUsagePage = 0x01;
         rid[1].usUsage = 0x06;
@@ -889,33 +633,7 @@ namespace {
         return true;
     }
 
-#ifndef GWCA_NATIVE
-    FARPROC WINAPI CustomDliHook(const unsigned dliNotify, PDelayLoadInfo pdli)
-    {
-        switch (dliNotify) {
-            case dliNotePreLoadLibrary: {
-                if (_stricmp(pdli->szDll, "gwca.dll") != 0) break;
-                const auto loaded = LoadGWCADll(dllmodule);
-                ASSERT(loaded);
-                return (FARPROC)loaded;
-            } break;
-            case dliFailGetProc: {
-                if (_stricmp(pdli->szDll, "gwca.dll") != 0) break;
-                ASSERT(pdli && *(pdli->dlp.szProcName));
-                Log::Log("Something is trying to access %ls, but failed", pdli->dlp.szProcName);
-                ASSERT(false && "Failed to find a valid proc address in GWCA. Ensure you're running the correct version, or delete gwca.dll in your toolbox folder!");
-            } break;
-                // Add other sliNotify cases for debugging if you need to later
-        }
-        return nullptr;
-    }
-#endif
 } // namespace
-
-#ifndef GWCA_NATIVE
-extern const PfnDliHook __pfnDliFailureHook2 = CustomDliHook;
-extern const PfnDliHook __pfnDliNotifyHook2 = CustomDliHook;
-#endif
 
 const std::vector<ToolboxModule*>& GWToolbox::GetAllModules()
 {
@@ -1005,11 +723,7 @@ DWORD __stdcall GWToolbox::MainLoop(LPVOID module) noexcept
 
         Sleep(160);
 
-#ifdef GWCA_NATIVE
         GWCAForwarder::Unload();
-#else
-        UnloadGWCADll();
-#endif
     } __except (EXCEPT_EXPRESSION_ENTRY) {
         Log::Log("SafeThreadEntry __except body\n");
     }
@@ -1027,11 +741,6 @@ void GWToolbox::Initialize(LPVOID module)
 
     Log::InitializeLog();
 
-#ifndef GWCA_NATIVE
-    // @Cleanup: atm its just an ASSERT - this could be a valid issue where the user can't write gwca.dll to disk, so need to handle it better later.
-    ASSERT(LoadGWCADll(dllmodule));
-#endif
-
     Log::InitializeGWCALog();
     GW::RegisterPanicHandler(CrashHandler::GWCAPanicHandler, nullptr);
     if (!GW::Initialize()) {
@@ -1039,12 +748,10 @@ void GWToolbox::Initialize(LPVOID module)
         gwtoolbox_state = GWToolboxState::Terminated;
         return;
     }
-#ifdef GWCA_NATIVE
     std::string compatibility_error;
     if (!GWCAForwarder::Load(dllmodule, Resources::GetPath(L"compatibility", L"gwca.dll"), compatibility_error)) {
         Log::Log("External plugins unavailable: %s", compatibility_error.c_str());
     }
-#endif
     Log::InitializeChat();
 
     HookUiRoot();

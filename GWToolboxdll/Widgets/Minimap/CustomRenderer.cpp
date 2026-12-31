@@ -18,6 +18,7 @@
 
 #include <Modules/Resources.h>
 #include <Widgets/Minimap/CustomRenderer.h>
+#include <Widgets/Minimap/GameWorldRenderer.h>
 #include <Widgets/Minimap/Minimap.h>
 #include <Widgets/WorldMapWidget.h>
 #include <Color.h>
@@ -75,9 +76,9 @@ void CustomRenderer::RegisterSettings(ToolboxModule* module)
 
 void CustomRenderer::LoadMarkers()
 {
-    lines.clear();
-    markers.clear();
-    polygons.clear();
+    std::erase_if(lines, [](const CustomLine* line) { return line->owner == 0; });
+    std::erase_if(markers, [](const CustomMarker& marker) { return marker.owner == 0; });
+    std::erase_if(polygons, [](const CustomPolygon& polygon) { return polygon.owner == 0; });
 
     const auto json_path = Resources::GetSettingFile(json_filename);
     std::error_code ec;
@@ -85,7 +86,7 @@ void CustomRenderer::LoadMarkers()
         std::ifstream file(json_path, std::ios::binary);
         const std::string json_buf{std::istreambuf_iterator(file), {}};
         MarkersFile data;
-        if (!file || glz::read<glz::opts{.error_on_unknown_keys = false}>(data, json_buf)) {
+        if (!file || glz::read<SizeOptimisedJson{{.error_on_unknown_keys = false}}>(data, json_buf)) {
             // leave markers_loaded unset so a save can't overwrite the unreadable file
             Log::Error("Failed to parse Markers.json");
             markers_changed = true;
@@ -99,6 +100,7 @@ void CustomRenderer::LoadMarkers()
             line->color = entry.color;
             line->visible = entry.visible;
             line->draw_on_terrain = entry.draw_on_terrain;
+            line->width = entry.width;
             lines.push_back(line);
         }
         for (const auto& entry : data.markers) {
@@ -209,8 +211,10 @@ void CustomRenderer::SaveMarkers()
             entry.map = static_cast<uint32_t>(line->map);
             entry.visible = line->visible;
             entry.draw_on_terrain = line->draw_on_terrain;
+            entry.width = line->width;
         }
         for (const auto& marker : markers) {
+            if (marker.owner) continue;
             auto& entry = data.markers.emplace_back();
             entry.name = marker.name;
             entry.x = marker.pos.x;
@@ -224,6 +228,7 @@ void CustomRenderer::SaveMarkers()
             entry.color_sub = marker.color_sub;
         }
         for (const auto& polygon : polygons) {
+            if (polygon.owner) continue;
             auto& entry = data.polygons.emplace_back();
             entry.name = polygon.name;
             for (const auto& point : polygon.points) {
@@ -238,7 +243,7 @@ void CustomRenderer::SaveMarkers()
         }
 
         std::string json_buf;
-        ASSERT(!glz::write<glz::opts{.prettify = true}>(data, json_buf));
+        ASSERT(!glz::write<SizeOptimisedJson{{.prettify = true}}>(data, json_buf));
         std::ofstream file(Resources::GetSettingFile(json_filename), std::ios::binary | std::ios::trunc);
         file.write(json_buf.data(), static_cast<std::streamsize>(json_buf.size()));
         ASSERT(file.good());
@@ -290,6 +295,7 @@ void CustomRenderer::RemoveCustomLines(const std::vector<CustomLine*>& lines_to_
     if (lines.size() != before) markers_changed = true;
 }
 
+
 CustomRenderer::CustomLine* CustomRenderer::AddCustomLine(const GW::GamePos& from, const GW::GamePos& to, const char* _name, bool draw_everywhere)
 {
     const auto line = new CustomLine(from, to, GW::Map::GetMapID(), _name, draw_everywhere);
@@ -304,16 +310,26 @@ void CustomRenderer::DrawLineSettings()
         Invalidate();
     }
     
-    size_t n_lines = std::count_if(lines.begin(), lines.end(), [](const auto& line) {
-        return !line->created_by_toolbox;
-    });
-    
     const float spacing = ImGui::GetStyle().ItemInnerSpacing.x;
     ImGui::PushID("lines");
     for (size_t i = 0; i < lines.size(); i++) {
         CustomLine& line = *lines[i];
         if (line.created_by_toolbox)
             continue;
+        std::optional<size_t> up_neighbour;
+        for (size_t j = i; j-- > 0;) {
+            if (!lines[j]->created_by_toolbox) {
+                up_neighbour = j;
+                break;
+            }
+        }
+        std::optional<size_t> down_neighbour;
+        for (size_t j = i + 1; j < lines.size(); j++) {
+            if (!lines[j]->created_by_toolbox) {
+                down_neighbour = j;
+                break;
+            }
+        }
         ImGui::PushID(static_cast<int>(i));
         markers_changed |= ImGui::Checkbox("##visible", &line.visible);
         if (ImGui::IsItemHovered()) {
@@ -351,8 +367,10 @@ void CustomRenderer::DrawLineSettings()
             ImGui::SetTooltip("Line Color");
         }
         ImGui::SameLine(0.0f, spacing);
+        markers_changed |= GuiUtils::LineWidthInput("##width", line.width);
+        ImGui::SameLine(0.0f, spacing);
 
-        markers_changed |= ImGui::InputInt("##map", (int*)&line.map, 0);
+        markers_changed |= ImGui::MapPicker("##map", &line.map);
         if (ImGui::IsItemHovered()) {
             SetTooltipMapID(line.map);
         }
@@ -373,35 +391,7 @@ void CustomRenderer::DrawLineSettings()
         }
         ImGui::SameLine(0.0f, spacing);
 
-        if (i > 0) {
-            const bool move_up = ImGui::Button(ICON_FA_ARROW_UP, ImVec2(BTN_WIDTH, 0));
-            if (ImGui::IsItemHovered()) {
-                ImGui::SetTooltip("Move up");
-            }
-            if (move_up) {
-                std::swap(lines[i], lines[i - 1]);
-                markers_changed = true;
-            }
-            ImGui::SameLine(0.0f, spacing);
-        }
-        else {
-            ImGui::SameLine(0.0f, BTN_WIDTH + spacing * 2);
-        }
-
-        if (i < n_lines - 1) {
-            const bool move_down = ImGui::Button(ICON_FA_ARROW_DOWN, ImVec2(BTN_WIDTH, 0));
-            if (ImGui::IsItemHovered()) {
-                ImGui::SetTooltip("Move down");
-            }
-            if (move_down) {
-                std::swap(lines[i], lines[i + 1]);
-                markers_changed = true;
-            }
-            ImGui::SameLine(0.0f, spacing);
-        }
-        else {
-            ImGui::SameLine(0.0f, BTN_WIDTH + spacing * 2);
-        }
+        markers_changed |= GuiUtils::ReorderButtons(lines, i, up_neighbour, down_neighbour, BTN_WIDTH, spacing, "CUSTOM_LINE_ROW");
 
         const bool remove = ImGui::Button("x##delete", ImVec2(BTN_WIDTH, 0));
         if (ImGui::IsItemHovered()) {
@@ -450,6 +440,7 @@ void CustomRenderer::DrawMarkerSettings()
     const auto input_item_width = (ImGui::CalcItemWidth() - ImGui::GetTextLineHeightWithSpacing() - spacing * 8) / 8;
     for (size_t i = 0; i < markers.size(); i++) {
         CustomMarker& marker = markers[i];
+        if (marker.owner) continue;
         bool marker_changed = false;
         ImGui::PushID(static_cast<int>(i));
         marker_changed |= ImGui::Checkbox("##visible", &marker.visible);
@@ -478,20 +469,15 @@ void CustomRenderer::DrawMarkerSettings()
         marker_changed |= ImGui::Combo("##type", reinterpret_cast<int*>(&marker.shape), types, 2);
         ImGui::SameLine(0.0f, spacing);
 
-        marker_changed |= ImGui::ColorButtonPicker("##colorsub", &marker.color_sub);
-        if (ImGui::IsItemHovered()) {
-            ImGui::SetTooltip("Color in which hostile agents inside this polygon are drawn.\nNOTE: An alpha channel of 0 will disable this color.");
-        }
-        ImGui::SameLine(0.0f, spacing);
-
         marker_changed |= ImGui::ColorButtonPicker("##color", &marker.color);
+        marker_changed |= ImGui::ColorButtonPicker("##colorsub", &marker.color_sub);
         if (ImGui::IsItemHovered()) {
             ImGui::SetTooltip(
                 "Color of the circle.\nNOTE: An alpha channel of 0 will fall back to the default color.");
         }
         ImGui::SameLine(0.0f, spacing);
 
-        marker_changed |= ImGui::InputInt("##map", reinterpret_cast<int*>(&marker.map), 0);
+        marker_changed |= ImGui::MapPicker("##map", &marker.map);
         if (ImGui::IsItemHovered()) {
             SetTooltipMapID(marker.map);
         }
@@ -511,35 +497,7 @@ void CustomRenderer::DrawMarkerSettings()
         }
         ImGui::SameLine(0.0f, spacing);
 
-        if (i > 0) {
-            const bool move_up = ImGui::Button(ICON_FA_ARROW_UP, ImVec2(BTN_WIDTH, 0));
-            if (ImGui::IsItemHovered()) {
-                ImGui::SetTooltip("Move up");
-            }
-            if (move_up) {
-                std::swap(markers[i], markers[i - 1]);
-                markers_changed = true;
-            }
-            ImGui::SameLine(0.0f, spacing);
-        }
-        else {
-            ImGui::SameLine(0.0f, BTN_WIDTH + spacing * 2);
-        }
-
-        if (i < markers.size() - 1) {
-            const bool move_down = ImGui::Button(ICON_FA_ARROW_DOWN, ImVec2(BTN_WIDTH, 0));
-            if (ImGui::IsItemHovered()) {
-                ImGui::SetTooltip("Move down");
-            }
-            if (move_down) {
-                std::swap(markers[i], markers[i + 1]);
-                markers_changed = true;
-            }
-            ImGui::SameLine(0.0f, spacing);
-        }
-        else {
-            ImGui::SameLine(0.0f, BTN_WIDTH + spacing * 2);
-        }
+        markers_changed |= GuiUtils::ReorderButtons(markers, i, markers.size(), BTN_WIDTH, spacing, "CUSTOM_MARKER_ROW");
 
         const bool remove = ImGui::Button("x##delete", ImVec2(BTN_WIDTH, 0));
         if (ImGui::IsItemHovered()) {
@@ -617,6 +575,7 @@ void CustomRenderer::DrawPolygonSettings()
         const auto signed_idx = static_cast<int>(i);
         const bool show_details = signed_idx == show_polygon_details;
         CustomPolygon& polygon = polygons.at(i);
+        if (polygon.owner) continue;
         ImGui::PushID(signed_idx);
         polygon_changed |= ImGui::Checkbox("##visible", &polygon.visible);
         if (ImGui::IsItemHovered()) {
@@ -644,19 +603,14 @@ void CustomRenderer::DrawPolygonSettings()
         }
         ImGui::SameLine(0.0f, spacing);
 
-        polygon_changed |= ImGui::ColorButtonPicker("##colorsub", &polygon.color_sub);
-        if (ImGui::IsItemHovered()) {
-            ImGui::SetTooltip("Color in which hostile agents inside this polygon are drawn.\n\nNOTE: An alpha channel of 0 will disable this color.");
-        }
-        ImGui::SameLine(0.0f, spacing);
-
         polygon_changed |= ImGui::ColorButtonPicker("##color", &polygon.color);
+        polygon_changed |= ImGui::ColorButtonPicker("##colorsub", &polygon.color_sub);
         if (ImGui::IsItemHovered()) {
             ImGui::SetTooltip("Color of the polygon on the map.\nNOTE: An alpha channel of 0 will disable this color.");
         }
         ImGui::SameLine(0.0f, spacing);
 
-        polygon_changed |= ImGui::InputInt("##map", reinterpret_cast<int*>(&polygon.map), 0);
+        polygon_changed |= ImGui::MapPicker("##map", &polygon.map);
         if (ImGui::IsItemHovered()) {
             SetTooltipMapID(polygon.map);
         }
@@ -677,35 +631,7 @@ void CustomRenderer::DrawPolygonSettings()
         }
         ImGui::SameLine(0.0f, spacing);
 
-        if (i > 0) {
-            const bool move_up = ImGui::Button(ICON_FA_ARROW_UP, ImVec2(BTN_WIDTH, 0));
-            if (ImGui::IsItemHovered()) {
-                ImGui::SetTooltip("Move up");
-            }
-            if (move_up) {
-                std::swap(polygons[i], polygons[i - 1]);
-                polygon_changed = true;
-            }
-            ImGui::SameLine(0.0f, spacing);
-        }
-        else {
-            ImGui::SameLine(0.0f, BTN_WIDTH + spacing * 2);
-        }
-
-        if (i < polygons.size() - 1) {
-            const bool move_down = ImGui::Button(ICON_FA_ARROW_DOWN, ImVec2(BTN_WIDTH, 0));
-            if (ImGui::IsItemHovered()) {
-                ImGui::SetTooltip("Move down");
-            }
-            if (move_down) {
-                std::swap(polygons[i], polygons[i + 1]);
-                polygon_changed = true;
-            }
-            ImGui::SameLine(0.0f, spacing);
-        }
-        else {
-            ImGui::SameLine(0.0f, BTN_WIDTH + spacing * 2);
-        }
+        polygon_changed |= GuiUtils::ReorderButtons(polygons, i, polygons.size(), BTN_WIDTH, spacing, "CUSTOM_POLYGON_ROW");
 
         const bool remove = ImGui::Button("x##delete", ImVec2(BTN_WIDTH, 0));
         if (ImGui::IsItemHovered()) {
@@ -793,7 +719,7 @@ void CustomRenderer::DrawSettings()
         bool changed = false;
         const float spacing = ImGui::GetStyle().ItemInnerSpacing.x;
         ImGui::PushItemWidth(60.f);
-        changed |= ImGui::DragFloat("##hero_flag_thickness", &hero_flag_line_thickness_, 0.1f, 0.1f, 20.f, "%.1fpx");
+        changed |= ImGui::DragFloat("##hero_flag_thickness", &hero_flag_line_thickness_, 0.1f, 1.f, 20.f, "%.1fpx");
         ImGui::PopItemWidth();
         if (ImGui::IsItemHovered()) {
             ImGui::SetTooltip("Line thickness (pixels)");
@@ -920,11 +846,10 @@ void CustomRenderer::CustomPolygon::Initialize(IDirect3DDevice9* device)
     else {
         if (points.size() < 2) return;
         type = D3DPT_LINESTRIP;
-        vertices.reserve(points.size() + 1);
+        vertices.reserve(points.size());
         for (const auto& p : points) {
             vertices.push_back({p.x, p.y, 0.f, color});
         }
-        vertices.push_back(vertices.front());
     }
     D3DVertexBuffer::Initialize(device);
 }
@@ -1013,7 +938,7 @@ void CustomRenderer::DrawCustomMarkers(IDirect3DDevice9* device)
         marker.Render(device);
     }
 
-    hero_circles_.Update(color_hero_flags_, hero_flag_line_thickness_, gwinches_per_pixel_);
+    hero_circles_.Update(color_hero_flags_, std::max(1.f, hero_flag_line_thickness_), gwinches_per_pixel_);
     if (GW::HeroFlagArray& flags = GW::GetGameContext()->world->hero_flags; flags.valid()) {
         for (const auto& flag : flags) {
             if (!std::isfinite(flag.flag.x)) continue;

@@ -15,6 +15,7 @@
 #include <Modules/GuildWarsSettingsModule.h>
 #include <Modules/Resources.h>
 #include <Utils/FilePersistence.h>
+#include <Utils/ExtendedSettings.h>
 #include <Utils/TextUtils.h>
 
 #include "ConfigProfiles.h"
@@ -385,7 +386,11 @@ namespace {
             }
             if (ec) break;
         }
-        if (!ec) return true;
+        if (!ec) {
+            if (ExtendedSettings::CopyProfile(source, destination)) return true;
+            warnings.emplace_back("Unable to copy profile settings in GWTBExtended.json");
+            return false;
+        }
         warnings.push_back(std::format("Failed to copy profile files: {}", ec.message()));
         return false;
     }

@@ -1,5 +1,7 @@
 #pragma once
 
+#include <Utils/ShapeGeometry.h>
+
 #include <GWCA/GameContainers/GamePos.h>
 
 #include <D3DContainers.h>
@@ -13,8 +15,8 @@ using Color = uint32_t;
 class ToolboxModule;
 
 class CustomRenderer : public D3DVertexBuffer {
-    friend class AgentRenderer;
     friend class GameWorldRenderer;
+    friend class AgentRenderer;
 
     enum class Shape {
         LineCircle,
@@ -33,6 +35,7 @@ class CustomRenderer : public D3DVertexBuffer {
             uint32_t map = 0;
             bool visible = true;
             bool draw_on_terrain = false;
+            ShapeGeometry::LineWidth width;
         };
 
         struct Marker {
@@ -87,6 +90,7 @@ class CustomRenderer : public D3DVertexBuffer {
         GW::Constants::MapID map = (GW::Constants::MapID)0;
         bool visible = true;
         bool draw_on_terrain = false;
+        uint32_t owner = 0;
         char name[128]{};
         Color color{0x00FFFFFF};
         Color color_sub{0x00FFFFFF};
@@ -120,6 +124,7 @@ struct CustomPolygon final : D3DVertexBuffer {
         bool draw_on_terrain = false;
         Shape shape{};
         bool filled = false;
+        uint32_t owner = 0;
         char name[128]{};
         Color color{0xA0FFFFFF};
         Color color_sub{0x00FFFFFF};
@@ -144,10 +149,12 @@ public:
         Color color{0xFFFFFFFF};
         bool visible = true;
         bool draw_on_terrain = false;
+        ShapeGeometry::LineWidth width;
         bool draw_on_minimap = true;
         bool draw_on_mission_map = true;
         bool draw_everywhere = false;
         bool created_by_toolbox = false;
+        uint32_t owner = 0;
         bool from_player_pos = false;
         bool dotted = true; // toolbox terrain lines dash by default; set false for a solid line
         // p1/p2 hold world-map coords, not game coords; the world map, mission map, and compass
@@ -170,7 +177,6 @@ public:
     bool RemoveCustomLine(CustomLine* line);
     // Bulk removal in a single O(N) pass; removing lines one-by-one is O(N^2) (linear find + vector erase each).
     void RemoveCustomLines(const std::vector<CustomLine*>& lines_to_remove);
-
     [[nodiscard]] const std::vector<CustomLine*>& GetLines() const { return lines; }
     [[nodiscard]] const std::vector<CustomPolygon>& GetPolys() const { return polygons; }
     [[nodiscard]] const std::vector<CustomMarker>& GetMarkers() const { return markers; }

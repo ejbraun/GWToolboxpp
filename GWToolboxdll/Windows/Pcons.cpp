@@ -140,11 +140,11 @@ wchar_t* Pcon::SetPlayerName()
     return c->player_name;
 }
 
-IDirect3DTexture9** Pcon::GetTexture()
+GwTexture Pcon::GetTexture()
 {
     if (const auto file_id = icon_model_file.load()) {
         bool failed = false;
-        const auto icon = Resources::GetItemImage(file_id, icon_interaction, 0, false, &failed);
+        const auto icon = Resources::GetItemImage(file_id, icon_interaction, icon_dye, false, &failed);
         if (icon && !failed) return icon;
     }
     if (!texture) {
@@ -158,6 +158,10 @@ void Pcon::Draw(IDirect3DDevice9*)
     const auto t = GetTexture();
     const auto image = t ? *t : nullptr;
     if (!image && !IsBundle()) return;
+    if (image && !uv_ready) {
+        ImGui::GetOpaqueContentUv(image, &uv0, &uv1);
+        uv_ready = true;
+    }
     const ImVec2 pos = ImGui::GetCursorPos();
     const ImVec2 s(size, size);
     const ImVec4 bg = IsEnabled() ? ImColor(enabled_bg_color.value).Value : ImVec4(0, 0, 0, 0);
@@ -243,7 +247,7 @@ void Pcon::Update(int delay)
         pcon_quantity_checked = true;
     }
     // === Use item if possible ===
-    if (IsEnabled() && PconsWindow::Instance().GetEnabled()) {
+    if (IsEnabled() && PconsWindow::Instance().GetEnabled() && !GW::Map::GetIsInCinematic()) {
         if (delay < 0) {
             delay = pcons_delay;
         }
@@ -557,6 +561,8 @@ int Pcon::CheckInventory(bool* used, size_t* used_qty_ptr, const size_t from_bag
 {
     size_t count = 0;
     size_t used_qty = 0;
+    std::vector<const GW::Item*> candidates;
+    const auto exploration = ini == "birdseye" || ini == "stalker";
     GW::Bag** bags = GW::Items::GetBagArray();
     if (bags == nullptr) {
         return -1;
@@ -579,15 +585,32 @@ int Pcon::CheckInventory(bool* used, size_t* used_qty_ptr, const size_t from_bag
             if (qtyea < 1) {
                 continue; // This is not the pcon you're looking for...
             }
-            if (IsBundle() && !icon_model_file && item->model_file_id) {
+            if (!icon_model_file && item->model_file_id && (IsBundle() || dynamic_cast<const PconRefiller*>(this))) {
                 icon_interaction = item->interaction;
+                icon_dye = item->dye;
                 icon_model_file = item->model_file_id;
             }
-            if (used != nullptr && !*used && GW::Items::UseItem(item)) {
+            if (used && !*used && exploration) {
+                candidates.push_back(item);
+            }
+            else if (used != nullptr && !*used && GW::Items::UseItem(item)) {
                 *used = true;
                 used_qty = qtyea;
             }
             count += qtyea * GW::Items::GetUses(item);
+        }
+    }
+    if (!candidates.empty()) {
+        const auto remaining = [](const GW::Item* item) {
+            return item->quantity ? GW::Items::GetUses(item) / item->quantity : 0u;
+        };
+        std::ranges::stable_sort(candidates, std::less{}, remaining);
+        for (const auto* item : candidates) {
+            const auto cost = remaining(item) == 0xff ? 0u : 1u;
+            if (!GW::Items::UseItem(item)) continue;
+            *used = true;
+            used_qty = cost;
+            break;
         }
     }
     if (used_qty_ptr) {
@@ -691,6 +714,7 @@ PconGeneric::PconGeneric(const char* chat, const char* abbrev, const char* ini, 
 
 size_t PconGeneric::PointsPerUse(const GW::Item* item) const
 {
+    if (itemID == 0x5EFED || itemID == 0x2595C) return item->model_file_id == itemID ? 1u : 0u;
     if (item->model_id == static_cast<DWORD>(itemID)) {
         return 1;
     }
@@ -742,7 +766,7 @@ bool PconGeneric::CanUseByEffect() const
 
     return std::ranges::any_of(effectIDs, [effects](const auto id) {
         for (const auto& effect : *effects) {
-            if (effect.skill_id == id && effect.GetTimeRemaining() >= 1000) return false;
+            if (effect.skill_id == id && (effect.duration == 0.f || effect.GetTimeRemaining() >= 1000)) return false;
         }
         return true;
     });

@@ -44,13 +44,7 @@ void SCTools::LoadSettings(SettingsDoc& doc, ToolboxIni* legacy)
     Parent::LoadSettings(doc, legacy);
     const auto folder = file.parent_path();
     std::vector<std::string> enabled;
-    if (!plugin_doc.Has(Name(), "enabled_features")) {
-        SettingsDoc dbbox;
-        if (dbbox.LoadFile(folder / L"DBBox.json")) dbbox.Get("DBBox", "enabled_features", enabled);
-    }
-    else {
-        plugin_doc.Get(Name(), "enabled_features", enabled);
-    }
+    plugin_doc.Get(Name(), "enabled_features", enabled);
     for (auto& feature : features) {
         feature.enabled = std::ranges::contains(enabled, feature.id);
         feature.settings_in_use = feature.enabled;
@@ -64,7 +58,7 @@ void SCTools::SaveSettings(SettingsDoc& doc)
     std::vector<std::string> enabled;
     for (const auto& feature : features) {
         if (feature.enabled) enabled.emplace_back(feature.id);
-        // Leave unopened, disabled features' legacy files and backups untouched.
+        // Leave unopened, disabled features' migrated settings and backups untouched.
         if (feature.settings_in_use) feature.instance->SaveSettings(folder.c_str());
     }
     SaveSetting("enabled_features", enabled);

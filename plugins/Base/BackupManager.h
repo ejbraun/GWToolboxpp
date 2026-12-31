@@ -4,6 +4,8 @@
 #include <optional>
 #include <filesystem>
 
+class SettingsDoc;
+
 class BackupManager 
 {
 public:
@@ -21,7 +23,7 @@ public:
         Index
     };
     void initialize(std::wstring_view pluginFolderPath);
-    void save(std::wstring_view pluginName, std::filesystem::path contentPath);
+    void save(std::wstring_view pluginName, const SettingsDoc& settings);
     std::filesystem::path load(std::wstring_view pluginName, LoadType type, std::optional<int> index = {});
     int backupCount(std::wstring_view pluginName);
     std::vector<std::filesystem::path> list(std::wstring_view pluginName);

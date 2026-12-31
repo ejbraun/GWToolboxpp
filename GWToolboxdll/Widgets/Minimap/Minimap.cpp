@@ -1,4 +1,5 @@
 #include "stdafx.h"
+#include <Windows/AgentAppearanceWindow.h>
 
 #include <Utils/GWCACompatibility.h>
 
@@ -126,6 +127,8 @@ namespace {
 
     bool hide_compass_agents = false;
     bool hide_compass_drawings = false;
+    bool hide_compass_pings = false;
+    std::map<uint32_t, clock_t> compass_drawing_sessions;
     bool hide_compass_quest_marker = false;
     bool render_all_quests = false;
 
@@ -343,6 +346,23 @@ namespace {
                 OnCompassFrame_UICallback_Ret(message, wParam, lParam);
                 message->message_id = prev;
             }
+            GW::Hook::LeaveHook();
+            return;
+        }
+        const auto ping = message->message_id == GWCACompatibility::NativeUIMessage(GW::UI::UIMessage::kCompassPing);
+        const auto draw = message->message_id == GWCACompatibility::NativeUIMessage(GW::UI::UIMessage::kCompassDraw);
+        if (ping || draw) {
+            auto hide = hide_compass_pings;
+            if (draw && wParam) {
+                const auto* packet = static_cast<const GW::UI::UIPacket::kCompassDraw*>(wParam);
+                const auto key = (packet->player_number << 16) | static_cast<uint16_t>(packet->session_id);
+                const auto found = compass_drawing_sessions.find(key);
+                if (packet->number_of_points != 1 || (found != compass_drawing_sessions.end() && TIMER_DIFF(found->second) <= 5000)) {
+                    compass_drawing_sessions[key] = TIMER_INIT();
+                    hide = hide_compass_drawings;
+                }
+            }
+            if (!hide) OnCompassFrame_UICallback_Ret(message, wParam, lParam);
             GW::Hook::LeaveHook();
             return;
         }
@@ -791,6 +811,7 @@ void Minimap::Initialize()
     SettingsRegistry::RegisterField(this, "render_all_quests", &render_all_quests);
     SettingsRegistry::RegisterField(this, "hide_compass_quest_marker", &hide_compass_quest_marker);
     SettingsRegistry::RegisterField(this, "hide_compass_drawings", &hide_compass_drawings);
+    SettingsRegistry::RegisterField(this, "hide_compass_pings", &hide_compass_pings);
     SettingsRegistry::RegisterField(this, "hide_flagging_controls", &hide_flagging_controls);
     SettingsRegistry::RegisterField(this, "hide_compass_when_minimap_draws", &hide_compass_when_minimap_draws);
     register_color("color_map", &color_map);
@@ -840,6 +861,7 @@ void Minimap::Initialize()
                                           GW::UI::UIMessage::kChangeTarget,
                                           GW::UI::UIMessage::kSkillActivated,
                                           GW::UI::UIMessage::kCompassDraw,
+                                          GW::UI::UIMessage::kCompassPing,
                                           GW::UI::UIMessage::kEnableUIPositionOverlay,
                                           GW::UI::UIMessage::kDestroyUIPositionOverlay};
     for (const auto message_id : hook_messages) {
@@ -869,12 +891,9 @@ void Minimap::OnUIMessage(GW::HookStatus* status, const GW::UI::UIMessage msgid,
             in_interface_settings = (uint32_t)wParam == 1;
             compass_position_dirty = true;
             break;
-        case GW::UI::UIMessage::kCompassDraw: {
-            ASSERT(wParam);
-            if (hide_compass_drawings) status->blocked = true;
-        } break;
         case GW::UI::UIMessage::kMapLoaded: {
             in_interface_settings = false;
+            compass_drawing_sessions.clear();
             EnsureCompassIsLoaded();
             instance.pmap_renderer.Invalidate();
             GameWorldRenderer::TriggerSyncAllMarkers();
@@ -1035,6 +1054,7 @@ void Minimap::DrawSettingsInternal()
     ImGui::CheckboxWithHelp("Draw all quest markers", &render_all_quests, "Draw quest markers for all quests in your quest log, not just the active quest");
 
     ImGui::CheckboxWithHelp("Hide GW compass drawings", &hide_compass_drawings, "Drawings made by other players will be visible on the minimap, but not the compass");
+    ImGui::CheckboxWithHelp("Hide GW compass pings", &hide_compass_pings, "Pings made by other players will be visible on the minimap, but not the compass");
     if (ImGui::Checkbox("Hide GW compass when minimap is visible", &hide_compass_when_minimap_draws)) {
         GW::GameThread::Enqueue(OverrideCompassVisibility);
     }
@@ -1163,23 +1183,23 @@ void Minimap::DrawSettingsInternal()
     ImGui::SameLine();
     ImGui::TextDisabled(" - Define behaviour of holding keyboard keys and clicking the minimap.");
     ImGui::Indent();
-    ImGui::PushItemWidth(140.f);
+    ImGui::PushItemWidth(-1.f);
     ImGui::TextUnformatted("Draw: ");
     ImGui::ShowHelp("Ping and draw on the compass.");
-    ImGui::SameLine(140.f);
+    ImGui::SameLine(100.f);
     ImGui::Combo("##Draw_key", reinterpret_cast<int*>(&MinimapModifierBehaviour_Keymap[MinimapModifierBehaviour::Draw]), available_modifiers_combo, _countof(available_modifiers_combo));
     ImGui::TextUnformatted("Target: ");
     ImGui::ShowHelp("Click to target agents.");
-    ImGui::SameLine(140.f);
+    ImGui::SameLine(100.f);
     ImGui::Combo("##Target", reinterpret_cast<int*>(&MinimapModifierBehaviour_Keymap[MinimapModifierBehaviour::Target]), available_modifiers_combo, _countof(available_modifiers_combo));
     ImGui::CheckboxWithHelp("Target gadgets", &target_gadgets_on_ctrl_click, "Allow clicking the minimap to target gadgets (e.g. chests, signposts) as well as living agents.");
     ImGui::TextUnformatted("Drag: ");
     ImGui::ShowHelp("Drag the minimap outside of compass range.");
-    ImGui::SameLine(140.f);
+    ImGui::SameLine(100.f);
     ImGui::Combo("##Drag", reinterpret_cast<int*>(&MinimapModifierBehaviour_Keymap[MinimapModifierBehaviour::Drag]), available_modifiers_combo, _countof(available_modifiers_combo));
     ImGui::TextUnformatted("MoveTo: ");
     ImGui::ShowHelp("Start walking character to selected location.");
-    ImGui::SameLine(140.f);
+    ImGui::SameLine(100.f);
     ImGui::Combo("##MoveTo", reinterpret_cast<int*>(&MinimapModifierBehaviour_Keymap[MinimapModifierBehaviour::MoveTo]), available_modifiers_combo, _countof(available_modifiers_combo));
     ImGui::PopItemWidth();
     ImGui::Unindent();
@@ -1655,6 +1675,7 @@ void Minimap::SelectTarget(const GW::Vec2f pos)
             target_filter = target_filter | GW::TargetFilter::Gadgets;
         if (!ToolboxUtils::MatchesTargetFilter(agent, target_filter))
             continue;
+        if (!AgentAppearanceWindow::IsSelectable(agent)) continue;
         const float new_distance = GetSquareDistance(pos, agent->pos);
         if (distance > new_distance) {
             distance = new_distance;

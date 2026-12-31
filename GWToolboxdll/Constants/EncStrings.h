@@ -2,6 +2,9 @@
 
 namespace GW {
     namespace EncStrings {
+        static const wchar_t* SpiritOfFrozenSoil = L"\xF94\xA43E\xD09D\x1C53";
+        static const wchar_t* SpiritOfSymbiosis = L"\xF91\x8757\xDAC2\x1653";
+
 
         static const wchar_t* WeAreReady = L"\x8101\x13D5\x8B48\xD2EF\x7E5A"; // When entering a mission via NPC dialog
 

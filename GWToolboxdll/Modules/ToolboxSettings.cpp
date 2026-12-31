@@ -22,6 +22,7 @@
 #include <Modules/PluginModule.h>
 #include <Modules/QuestModule.h>
 #include <Modules/Resources.h>
+#include <Modules/GwDatModule.h>
 #include <Modules/Teamspeak5Module.h>
 #include <Modules/TeamspeakModule.h>
 #include <Modules/TwitchModule.h>
@@ -62,6 +63,9 @@
 #include <Widgets/VanquishMapOverlayWidget.h>
 #include <Windows/AccountInventoryWindow.h>
 #include <Windows/ArmoryWindow.h>
+#include <Widgets/PlaybookWidget.h>
+#include <Windows/PlaybooksWindow.h>
+#include <Windows/EnvironmentAndLightingWindow.h>
 #include <Windows/BuildsWindow.h>
 #include <Windows/CompletionWindow.h>
 #include <Windows/DailyQuestsWindow.h>
@@ -113,6 +117,8 @@
 #include <Widgets/EffectsMonitorWidget.h>
 #include <Widgets/ExploitableCorpseWidget.h>
 #include <Widgets/FavorTracker.h>
+#include <Widgets/FpsWidget.h>
+#include <Widgets/GoldWidget.h>
 #include <Widgets/HealthWidget.h>
 #include <Widgets/InventoryOverlayWidget.h>
 #include <Widgets/LatencyWidget.h>
@@ -228,6 +234,8 @@ namespace {
         PartyDamage::Instance(),
         BondsWidget::Instance(),
         ClockWidget::Instance(),
+        FpsWidget::Instance(),
+        GoldWidget::Instance(),
         VanquishWidget::Instance(),
         ExploitableCorpseWidget::Instance(),
         AlcoholWidget::Instance(),
@@ -264,6 +272,9 @@ namespace {
         PartyStatisticsWindow::Instance(),
         DupingWindow::Instance(),
         ArmoryWindow::Instance(),
+        PlaybookWidget::Instance(),
+        PlaybooksWindow::Instance(),
+        {EnvironmentAndLightingWindow::Instance(), false},
         EnemyWindow::Instance(),
         TargetInfoWindow::Instance(),
         DropTrackerWindow::Instance(),
@@ -360,6 +371,12 @@ void ToolboxSettings::DrawSettingsInternal()
     ImGui::SameLine();
     ImGui::Checkbox("Explorable##scrn", &show_screenshot_button_in_explorable);
     ImGui::Unindent();
+    ImGui::Separator();
+
+    if (ImGui::TreeNode("Texture cache diagnostics")) {
+        GwDatModule::DrawTextureDiagnostics();
+        ImGui::TreePop();
+    }
     ImGui::Separator();
 
     ConfigProfiles::DrawSettings();

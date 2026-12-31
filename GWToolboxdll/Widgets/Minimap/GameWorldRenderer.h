@@ -1,5 +1,7 @@
 #pragma once
 
+#include <Utils/ShapeGeometry.h>
+
 #include <GWCA/Constants/Constants.h>
 #include <GWCA/GameContainers/GamePos.h>
 #include <D3DContainers.h>
@@ -26,9 +28,11 @@ public:
         GenericPolyRenderable(GenericPolyRenderable&& other) noexcept
             : map_id(other.map_id), col(other.col)
             , filled(other.filled)
+            , thickness(other.thickness)
             , from_player_pos(other.from_player_pos)
             , use_dotted_effect(other.use_dotted_effect)
             , vertices_processed(other.vertices_processed)
+            , centre_count(other.centre_count)
             , anchor_x(other.anchor_x)
             , anchor_y(other.anchor_y)
             , anchored(other.anchored)
@@ -56,7 +60,9 @@ public:
             map_id = other.map_id;
             col = other.col;
             filled = other.filled;
+            thickness = other.thickness;
             vertices_processed = other.vertices_processed;
+            centre_count = other.centre_count;
             from_player_pos = other.from_player_pos;
             use_dotted_effect = other.use_dotted_effect;
             anchor_x = other.anchor_x;
@@ -66,15 +72,18 @@ public:
             return *this;
         }
 
+        bool Prepare(IDirect3DDevice9* device);
         void Draw(IDirect3DDevice9* device);
         GW::Constants::MapID map_id{};
         unsigned int col = 0u;
         std::vector<GW::GamePos> points{};
         std::vector<D3DVertex> vertices{};
         bool filled = false;
+        uint32_t thickness = 0;
         bool from_player_pos = false;
         bool use_dotted_effect = false;
         unsigned int vertices_processed = 0u;
+        size_t centre_count = 0;
         // Player position this from_player_pos line was last re-anchored to; skips the re-drape while standing still.
         float anchor_x = 0.f;
         float anchor_y = 0.f;
@@ -101,6 +110,8 @@ public:
     // and are called directly from the render hooks and from the marker data sources.
     static void Render(IDirect3DDevice9* device);
     static void TriggerSyncAllMarkers();
+    static void DrawRenderablesInWorld(IDirect3DDevice9* device, std::vector<GenericPolyRenderable>& renderables);
+    static bool PrepareRenderables(IDirect3DDevice9* device, std::vector<GenericPolyRenderable>& renderables);
 
     struct BatchedLine {
         GW::GamePos a, b;
@@ -115,8 +126,11 @@ public:
     // Full mesh for the 2D top-down M-key world map: not draped, redrawn flat by WorldMapWidget (game coords -> map).
     static void SetNavmeshWorldMapLines(GW::Constants::MapID map_id, std::vector<BatchedLine> lines);
     static void ClearNavmeshLines();
+    static void RequestClearNavmeshLines();
     static const std::vector<BatchedLine>& GetNavmeshWorldMapLines();
     static GW::Constants::MapID GetNavmeshWorldMapMapId();
+    static void SetNavmeshWorldMapLineWidth(const ShapeGeometry::LineWidth& width);
+    static const ShapeGeometry::LineWidth& GetNavmeshWorldMapLineWidth();
     // Max in-world render distance (game units) — the shared "Maximum render distance" for terrain overlays.
     static float GetRenderMaxDistance();
 

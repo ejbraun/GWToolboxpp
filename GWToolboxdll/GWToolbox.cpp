@@ -27,6 +27,9 @@
 #include <Timer.h>
 #include <Utils/AoeEffects.h>
 #include <Utils/FilePersistence.h>
+#include <Utils/ExtendedSettings.h>
+#include <Windows/EnvironmentAndLightingWindow.h>
+#include <Windows/AgentAppearanceWindow.h>
 #include <Utils/GameWorldCompositor.h>
 #include <Utils/PropSurfaceIndex.h>
 #include <Utils/GuiUtils.h>
@@ -82,6 +85,7 @@ namespace {
     bool settings_folder_changed = false;
     bool settings_file_load_valid = true;
     bool settings_doc_load_valid = true;
+    bool extended_settings_valid = true;
 
     bool must_self_destruct = false; // is true when toolbox should quit
     GW::HookEntry Update_Entry;
@@ -277,7 +281,8 @@ namespace {
             Log::Warning("Unable to load interface settings: %s", settings_error.c_str());
         }
 
-        GW::Render::SetResetCallback([](IDirect3DDevice9*) {
+        GW::Render::SetResetCallback([](IDirect3DDevice9* reset_device) {
+            EnvironmentAndLightingWindow::Instance().OnDeviceReset(reset_device);
             ImGui_ImplDX9_InvalidateDeviceObjects();
         });
 
@@ -1190,6 +1195,11 @@ SettingsDoc* GWToolbox::GetSettingsDoc(bool fresh)
             tmp->location_on_disk = modules_path;
         }
     }
+    extended_settings_valid = ExtendedSettings::LoadProfile(*tmp);
+    if (!extended_settings_valid) {
+        ExtendedSettings::StripProfile(*tmp);
+        Log::Error("Unable to read or migrate GWTBExtended.json. Extended settings are disabled. Check the file and legacy plugin settings.");
+    }
     settings_doc_load_valid = true;
     if (doc) delete doc;
     doc = tmp;
@@ -1204,9 +1214,14 @@ std::filesystem::path GWToolbox::SaveSettings()
         Log::Warning("Unable to save Toolbox settings: %s", config_lock.Error().c_str());
         return {};
     }
+    // A failed import leaves modules at defaults. A later save must not migrate those over the originals.
+    if (!extended_settings_valid) {
+        Log::Error("Settings were not saved. Fix the extended settings error and reload the profile first.");
+        return {};
+    }
     OpenSettingsFile();
     const auto doc = GetSettingsDoc(true);
-    if (!settings_file_load_valid || !settings_doc_load_valid) {
+    if (!settings_file_load_valid || !settings_doc_load_valid || !extended_settings_valid) {
         Log::Error("Toolbox settings were not saved because the current profile could not be read safely");
         return {};
     }
@@ -1217,7 +1232,10 @@ std::filesystem::path GWToolbox::SaveSettings()
         if (IsModuleEnabled(m)) m->SaveSettings(*doc);
     }
     GlobalSettings::StripProfilePayloads(*doc);
-    const auto settings_saved = doc->SaveFolder();
+    const auto extended_saved = ExtendedSettings::SaveProfile(*doc);
+    auto shared = *doc;
+    ExtendedSettings::StripProfile(shared);
+    const auto settings_saved = extended_saved && shared.SaveFolder();
     const auto theme_saved = ToolboxTheme::Instance().LastSaveSucceeded();
     std::string imgui_error;
     const auto interface_saved = SaveImguiSettings(imgui_error);
@@ -1563,6 +1581,7 @@ void GWToolbox::UpdateInitialising(float)
     ToggleModule(ChatCommands::Instance());
     ToggleModule(TransmoModule::Instance());
     ToggleModule(GameSettings::Instance());
+    ToggleModule(AgentAppearanceWindow::Instance());
     ToggleModule(ChatSettings::Instance());
     ToggleModule(InventoryManager::Instance());
     ToggleModule(HallOfMonumentsModule::Instance());
@@ -1604,6 +1623,9 @@ void GWToolbox::UpdateTerminating(float delta_f)
     ASSERT(DetachWndProcHandler());
 
     if (!CanTerminate()) return;
+
+    // Legacy plugins can use their borrowed skill slots through the last unload barrier.
+    GwDatModule::ReleaseTextures();
 
     // All modules are gone (so the shared compositor has no registered draws); release its hook and GPU resources.
     GameWorldCompositor::Terminate();

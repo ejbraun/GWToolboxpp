@@ -1,5 +1,7 @@
 #pragma once
 
+#include <Utils/GwTexture.h>
+
 #include <GWCA/Constants/Constants.h>
 #include <GWCA/GameEntities/Item.h>
 #include <GWCA/Managers/MapMgr.h>
@@ -86,7 +88,7 @@ public:
     static uint32_t MoveItem(const GW::Item* item, GW::Bag* bag, size_t slot,
                              size_t quantity = 0);
     wchar_t* SetPlayerName();
-    IDirect3DTexture9** GetTexture();
+    GwTexture GetTexture();
     // Pass true to start refill, or false to stop.
     void Refill(bool do_refill = true);
     void SetEnabled(bool enabled);
@@ -144,11 +146,13 @@ protected:
 private:
     [[nodiscard]] bool IsBundle() const { return conflicts.size() > 1; }
     const int default_threshold;
-    IDirect3DTexture9** texture = nullptr;
+    GwTexture texture = nullptr;
     std::atomic<uint32_t> icon_model_file{0};
     uint32_t icon_interaction = 0;
-    const ImVec2 uv0 = {0, 0};
-    const ImVec2 uv1 = {1, 1};
+    GW::DyeInfo icon_dye{};
+    ImVec2 uv0 = {0, 0};
+    bool uv_ready = false;
+    ImVec2 uv1 = {1, 1};
 };
 
 // A generic Pcon has an item_id and one or more effect IDs

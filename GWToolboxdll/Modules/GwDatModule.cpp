@@ -9,6 +9,9 @@
 
 #include <Logger.h>
 #include "GwDatModule.h"
+#include <Utils/ItemDye.h>
+#include <Utils/GwTextureCache.h>
+#include <Utils/TextUtils.h>
 
 #include "Resources.h"
 #include <Utils/ArenaNetFileParser.h>
@@ -19,10 +22,11 @@
 
 namespace {
 
-    struct Vec2i {
-        int x = 0;
-        int y = 0;
-    };
+    using GwTextureCache::GwImg;
+    using GwTextureCache::Vec2i;
+    GwTextureCache::Cache textures;
+    std::mutex textures_mutex;
+    std::atomic_bool stopping = false;
 
     // Decodes a DDS payload (raw or block-compressed) to tightly-packed A8R8G8B8.
     bool DecodeDdsToArgb(const uint8_t* bytes, size_t size, std::vector<uint32_t>& argb, Vec2i& dims)
@@ -101,48 +105,36 @@ namespace {
     }
 
     // Uploads a tightly-packed A8R8G8B8 buffer into a fresh managed D3D texture.
-    IDirect3DTexture9* MakeTextureFromArgb(IDirect3DDevice9* device, const std::vector<uint32_t>& argb, const Vec2i& dims)
+    IDirect3DTexture9* MakeTextureFromArgb(IDirect3DDevice9* device, const std::vector<uint32_t>& argb, const Vec2i& dims, const D3DFORMAT format)
     {
         if (!device || dims.x <= 0 || dims.y <= 0 || argb.size() < static_cast<size_t>(dims.x) * dims.y)
             return nullptr;
 
         IDirect3DTexture9* tex = nullptr;
-        if (device->CreateTexture(dims.x, dims.y, 1, 0, D3DFMT_A8R8G8B8, D3DPOOL_MANAGED, &tex, 0) != D3D_OK)
+        if (device->CreateTexture(dims.x, dims.y, 1, 0, format, D3DPOOL_MANAGED, &tex, 0) != D3D_OK)
             return nullptr;
 
         D3DLOCKED_RECT rect;
-        if (tex->LockRect(0, &rect, 0, D3DLOCK_DISCARD) != D3D_OK) {
+        if (tex->LockRect(0, &rect, nullptr, 0) != D3D_OK) {
             tex->Release();
             return nullptr;
         }
         const uint32_t* srcdata = argb.data();
         for (int y = 0; y < dims.y; y++) {
-            memcpy((uint8_t*)rect.pBits + y * rect.Pitch, srcdata, dims.x * 4);
+            const auto row = static_cast<uint8_t*>(rect.pBits) + y * rect.Pitch;
+            if (format == D3DFMT_A8)
+                std::transform(srcdata, srcdata + dims.x, row, [](const uint32_t pixel) { return static_cast<uint8_t>(pixel >> 24); });
+            else
+                memcpy(row, srcdata, dims.x * 4);
             srcdata += dims.x;
         }
         tex->UnlockRect(0);
         return tex;
     }
 
-    // Per-dye linear recolour (index = GW::DyeColor - Blue): 3x3 matrix m0..m8 (out_c = row.RGB) + neutral bias m9, fitted to the client's dyed icon exports.
-    constexpr float kDyeColorMatrix[12][10] = {
-        {  0.0063f,  1.5704f, -0.8800f,  0.2402f,  0.3491f,  0.1148f,  0.4809f, -0.2126f,  0.4076f, -1.7549f }, // Blue
-        {  0.0400f,  1.5283f, -0.9086f,  0.5069f,  0.2335f, -0.1058f,  0.0880f,  0.4994f,  0.0077f, -2.5436f }, // Green
-        {  0.3772f,  1.1171f, -0.5635f,  0.0830f,  0.7292f,  0.0987f,  0.4554f, -0.3237f,  0.7615f, -1.6173f }, // Purple
-        {  0.7145f,  0.5876f, -0.5985f, -0.0546f,  1.2018f, -0.4863f, -0.0552f,  0.3371f,  0.3935f, -1.9912f }, // Red
-        {  1.0416f, -0.3918f,  0.0173f,  0.6754f,  0.7037f, -0.8175f, -0.0567f,  0.3604f,  0.2142f, -2.3883f }, // Yellow
-        {  0.4120f,  0.9786f, -0.6260f,  0.1970f,  0.7051f, -0.1848f,  0.0856f,  0.2242f,  0.4018f, -1.7041f }, // Brown
-        {  0.8177f,  0.2268f, -0.2246f,  0.3377f,  0.7852f, -0.3681f, -0.1749f,  0.5605f,  0.3787f, -2.0703f }, // Orange
-        {  0.4087f,  0.8914f, -0.1474f,  0.4254f,  0.2711f,  0.4090f,  0.4590f, -0.1482f,  0.7493f, -0.3684f }, // Silver
-        {  0.1580f,  1.5613f, -1.2757f,  0.1257f,  0.9275f, -0.6480f,  0.1152f,  0.4434f, -0.1769f, -5.8428f }, // Black
-        {  0.3537f,  1.0440f, -0.4641f,  0.2955f,  0.4642f,  0.1454f,  0.2728f,  0.0251f,  0.5898f, -1.6518f }, // Gray
-        {  0.7139f, -0.3890f,  0.8050f,  0.6868f, -0.7796f,  1.1579f,  0.6846f, -1.0262f,  1.3027f, 58.4929f }, // White
-        {  1.8355f, -2.6588f,  2.6553f,  0.0835f,  0.6695f,  0.4196f,  0.3850f, -0.8128f,  1.8695f, 36.8231f }, // Pink
-    };
-
-    // Item icon to A8R8G8B8: stream 1 base, stream 0xc dye mask; masked pixels use the averaged dye matrices (`dyes` = up to 4 GW::DyeColor, one per byte).
+    // Item icon to A8R8G8B8: stream 1 base, stream 0xc dye mask. Masked pixels are recoloured with GW's dye colour transform.
     // A few items store their icon at stream 0 instead of stream 1 (standalone, or an ffna model's inline texture); undyeable, no stream 0xc mask for it.
-    bool DecodeItemToArgb(uint32_t file_id, uint32_t dyes, std::vector<uint32_t>& base, Vec2i& dims)
+    bool DecodeItemToArgb(uint32_t file_id, const ItemDye::Transform* transform, std::vector<uint32_t>& base, Vec2i& dims)
     {
         if (!file_id)
             return false;
@@ -154,42 +146,34 @@ namespace {
         if (!has_icon_stream)
             return true;
 
-        // Average the applied dye slots' matrices into one combined transform.
-        float M[10] = {};
-        int applied = 0;
-        for (int slot = 0; slot < 4; ++slot) {
-            const uint32_t d = (dyes >> (slot * 8)) & 0xFF;
-            if (d >= 2 && d <= 13) {
-                const float* const K = kDyeColorMatrix[d - 2];
-                for (int j = 0; j < 10; ++j)
-                    M[j] += K[j];
-                ++applied;
-            }
-        }
+        if (!transform)
+            return true;
+        const ItemDye::Transform& m = *transform;
 
         std::vector<uint32_t> mask;
         Vec2i mask_dims;
-        if (applied && DecodeTextureToArgb(file_id, mask, mask_dims, 0xc) &&
+        if (DecodeTextureToArgb(file_id, mask, mask_dims, 0xc) &&
             mask_dims.x == dims.x && mask_dims.y == dims.y && mask.size() == base.size()) {
-            for (float& v : M)
-                v /= static_cast<float>(applied);
-            const float bias = M[9]; // neutral: added equally to R,G,B
             const auto clamp8 = [](float v) -> uint32_t {
-                return static_cast<uint32_t>(v < 0.0f ? 0.0f : v > 255.0f ? 255.0f : v);
+                return static_cast<uint32_t>(std::clamp(static_cast<int>(std::nearbyint(v)), 0, 255));
             };
             for (size_t i = 0; i < base.size(); ++i) {
-                const float m = (mask[i] & 0xFF) / 255.0f; // DXTA mask is greyscale; any channel is the strength
+                const float m_strength = (mask[i] & 0xFF) / 255.0f; // DXTA mask is greyscale; any channel is the strength
                 const uint32_t c = base[i];
-                const float r = static_cast<float>((c >> 16) & 0xFF);
-                const float g = static_cast<float>((c >> 8) & 0xFF);
-                const float b = static_cast<float>(c & 0xFF);
-                const float nr = M[0] * r + M[1] * g + M[2] * b + bias;
-                const float ng = M[3] * r + M[4] * g + M[5] * b + bias;
-                const float nb = M[6] * r + M[7] * g + M[8] * b + bias;
+                const float r = ((c >> 16) & 0xFF) / 255.0f;
+                const float g = ((c >> 8) & 0xFF) / 255.0f;
+                const float b = (c & 0xFF) / 255.0f;
+                float out[3];
+                for (int k = 0; k < 3; ++k) {
+                    out[k] = std::clamp(m[k][0] * r + m[k][1] * g + m[k][2] * b + m[k][3], 0.0f, 1.0f);
+                }
                 const auto mix = [&](float base_c, float dyed) -> uint32_t {
-                    return clamp8(base_c * (1.0f - m) + dyed * m);
+                    return clamp8(base_c * (1.0f - m_strength) + dyed * m_strength);
                 };
-                base[i] = (c & 0xFF000000) | (mix(r, nr) << 16) | (mix(g, ng) << 8) | mix(b, nb);
+                const uint32_t R = mix(r * 255.0f, out[0] * 255.0f);
+                const uint32_t G = mix(g * 255.0f, out[1] * 255.0f);
+                const uint32_t B = mix(b * 255.0f, out[2] * 255.0f);
+                base[i] = (c & 0xFF000000) | (R << 16) | (G << 8) | B;
             }
         }
         return true;
@@ -210,21 +194,9 @@ namespace {
         return true;
     }
 
-    struct GwImg {
-        Vec2i m_dims;
-        IDirect3DTexture9* m_tex = nullptr;
-        bool m_pending = false;   // a decode has been dispatched; don't dispatch twice
-        bool m_completed = false; // the dispatched decode has run (success or failure)
-        ~GwImg()
-        {
-            if (m_tex)
-                m_tex->Release();
-        }
-    };
-
     // Dispatch once. On failure (file not in the dat) m_tex stays null - a placeholder - and m_pending stays
     // set, so we don't re-decode the same missing file every frame.
-    bool WantsDecode(const GwImg* img) { return !img->m_tex && !img->m_pending; }
+    bool BeginDecode(GwImg* img) { return !std::exchange(img->m_pending, true); }
 
     // True once the dispatched decode has actually run and produced no texture - i.e. a genuine, permanent
     // failure (missing dat data) rather than merely not-yet-decoded.
@@ -241,19 +213,23 @@ namespace {
 
     void RunDecode(const std::shared_ptr<GwImg>& img, const DecodeFn& decode)
     {
+        if (stopping) return;
         std::vector<uint32_t> argb;
         Vec2i dims;
         const bool ok = decode(argb, dims) && dims.x > 0 && dims.y > 0;
         if (!ok && !GwDatModule::IsLoaded()) {
             std::scoped_lock lock(deferred_mutex);
+            if (stopping) return;
             deferred_decodes.emplace_back(img, decode);
             deferred_count.store(deferred_decodes.size(), std::memory_order_release);
             Log::Log("[dat] decode deferred until Gw.dat is mapped (%u parked)", static_cast<unsigned>(deferred_decodes.size()));
             return;
         }
-        Resources::Instance().EnqueueDxTask([img, argb, dims, ok](IDirect3DDevice9* device) {
+        if (stopping) return;
+        Resources::Instance().EnqueueDxTask([img, argb = std::move(argb), dims, ok](IDirect3DDevice9* device) {
+            if (stopping) return;
             if (ok)
-                img->m_tex = MakeTextureFromArgb(device, argb, dims);
+                img->m_tex = MakeTextureFromArgb(device, argb, dims, img->m_format);
             img->m_dims = dims;
             img->m_completed = true;
         });
@@ -262,61 +238,131 @@ namespace {
     // Reads/decodes on a worker thread (was inline on the render thread, stalling the game); only the GPU upload needs the DX thread.
     void QueueDecode(std::shared_ptr<GwImg> img, DecodeFn decode)
     {
-        img->m_pending = true;
         Resources::Instance().EnqueueWorkerTask([img = std::move(img), decode = std::move(decode)] {
             RunDecode(img, decode);
         });
     }
 
+    void LoadPreferred(const std::shared_ptr<GwImg>& img, const std::filesystem::path& preferred, const DecodeFn& decode)
+    {
+        if (preferred.empty()) {
+            QueueDecode(img, decode);
+        }
+        else {
+            // The first caller may keep this slot, so both load paths publish to the same address.
+            Resources::LoadTexture(&img->m_tex, preferred, [img, decode](const bool ok, const std::wstring&) {
+                if (stopping) return;
+                if (!ok) {
+                    QueueDecode(img, decode);
+                    return;
+                }
+                D3DSURFACE_DESC desc{};
+                if (img->m_tex && SUCCEEDED(img->m_tex->GetLevelDesc(0, &desc))) {
+                    img->m_dims = {static_cast<int>(desc.Width), static_cast<int>(desc.Height)};
+                    img->m_format = desc.Format;
+                }
+                img->m_completed = true;
+            }, true);
+        }
+    }
+
     // Keyed by (stream_id << 32 | file_id) so different streams of one file cache separately.
     uint64_t TextureKey(uint32_t file_id, uint32_t stream_id) { return (static_cast<uint64_t>(stream_id) << 32) | file_id; }
 
-    // Shared-owned so an in-flight DX-upload task never touches a GwImg freed by Terminate().
-    std::map<uint64_t, std::shared_ptr<GwImg>> textures_by_file_id;
-    std::map<uint32_t, std::shared_ptr<GwImg>> greyscale_textures_by_file_id;
-    std::map<uint64_t, std::shared_ptr<GwImg>> item_images_by_file_id; // key = dyes << 32 | model_file_id
-
-    template <typename Map, typename Key>
-    const std::shared_ptr<GwImg>& GetOrCreate(Map& map, Key key)
-    {
-        std::shared_ptr<GwImg>& slot = map[key];
-        if (!slot)
-            slot = std::make_shared<GwImg>();
-        return slot;
-    }
 } // namespace
 
-IDirect3DTexture9** GwDatModule::LoadGreyscaleTextureFromFileId(uint32_t file_id)
+GwTexture GwDatModule::LoadGreyscaleTextureFromFileId(uint32_t file_id)
 {
-    const auto& img = GetOrCreate(greyscale_textures_by_file_id, file_id);
-    if (WantsDecode(img.get()))
+    const auto lock = std::scoped_lock(textures_mutex);
+    const auto& img = textures.GetOrCreate(textures.greyscale_textures_by_file_id, file_id);
+    if (BeginDecode(img.get()))
         QueueDecode(img, [file_id](std::vector<uint32_t>& argb, Vec2i& dims) {
             return DecodeGreyscaleToArgb(file_id, argb, dims);
         });
-    return &img->m_tex;
+    return {img, &img->m_tex};
 }
 
-IDirect3DTexture9** GwDatModule::LoadTextureFromFileId(uint32_t file_id, uint32_t stream_id)
+bool GwDatModule::DecodeTexture(const uint32_t file_id, std::vector<uint32_t>* argb, uint32_t* width, uint32_t* height)
 {
-    const auto& img = GetOrCreate(textures_by_file_id, TextureKey(file_id, stream_id));
-    if (WantsDecode(img.get()))
+    Vec2i dims;
+    if (!file_id || !DecodeTextureToArgb(file_id, *argb, dims) || dims.x <= 0 || dims.y <= 0) return false;
+    *width = static_cast<uint32_t>(dims.x);
+    *height = static_cast<uint32_t>(dims.y);
+    return true;
+}
+
+GwTexture GwDatModule::LoadTextureFromFileId(uint32_t file_id, uint32_t stream_id)
+{
+    const auto lock = std::scoped_lock(textures_mutex);
+    const auto& img = textures.GetOrCreate(textures.textures_by_file_id, TextureKey(file_id, stream_id));
+    if (BeginDecode(img.get()))
         QueueDecode(img, [file_id, stream_id](std::vector<uint32_t>& argb, Vec2i& dims) {
             return DecodeTextureToArgb(file_id, argb, dims, stream_id);
         });
-    return &img->m_tex;
+    return {img, &img->m_tex};
 }
 
-IDirect3DTexture9** GwDatModule::LoadItemImage(uint32_t model_file_id, uint32_t dyes, bool* failed_out)
+GwTexture GwDatModule::LoadAlphaTextureFromFileId(const uint32_t file_id, const uint32_t max_size)
 {
-    const uint64_t key = (static_cast<uint64_t>(dyes) << 32) | model_file_id;
-    const auto& img = GetOrCreate(item_images_by_file_id, key);
-    if (WantsDecode(img.get()))
-        QueueDecode(img, [model_file_id, dyes](std::vector<uint32_t>& argb, Vec2i& dims) {
-            return DecodeItemToArgb(model_file_id, dyes, argb, dims);
+    if (!file_id || !max_size || max_size > INT_MAX) return nullptr;
+    const auto lock = std::scoped_lock(textures_mutex);
+    const auto& img = textures.GetOrCreate(textures.alpha_textures_by_file_id, std::make_pair(file_id, max_size));
+    if (BeginDecode(img.get())) {
+        img->m_format = D3DFMT_A8;
+        QueueDecode(img, [file_id, max_size](std::vector<uint32_t>& argb, Vec2i& dims) {
+            if (!DecodeTextureToArgb(file_id, argb, dims)) return false;
+            GwTextureCache::ShrinkAlpha(argb, dims, static_cast<int>(max_size));
+            return true;
         });
+    }
+    return {img, &img->m_tex};
+}
+
+GwTexture GwDatModule::LoadTextureCellFromFileId(const uint32_t file_id, const uint32_t cell, const uint32_t size, const std::filesystem::path& preferred)
+{
+    const auto lock = std::scoped_lock(textures_mutex);
+    const auto& img = textures.GetOrCreate(textures.texture_cells, std::make_tuple(file_id, cell, size, !preferred.empty()));
+    if (!BeginDecode(img.get())) return {img, &img->m_tex};
+
+    const auto decode = [file_id, cell, size](std::vector<uint32_t>& pixels, Vec2i& dims) {
+        std::vector<uint32_t> sheet;
+        Vec2i bounds{};
+        if (!size || !DecodeTextureToArgb(file_id, sheet, bounds) || bounds.x <= 0 || bounds.y <= 0) return false;
+        const auto width = static_cast<size_t>(bounds.x);
+        if (size > static_cast<uint32_t>(bounds.y) || cell >= width / size || sheet.size() / width < size) return false;
+        pixels.resize(static_cast<size_t>(size) * size);
+        for (size_t row = 0; row < size; ++row)
+            std::copy_n(sheet.data() + row * width + cell * size, size, pixels.data() + row * size);
+        dims = {static_cast<int>(size), static_cast<int>(size)};
+        return true;
+    };
+    LoadPreferred(img, preferred, decode);
+    return {img, &img->m_tex};
+}
+
+GwTexture GwDatModule::LoadItemImage(uint32_t model_file_id, uint32_t dyes, bool* failed_out)
+{
+    return LoadItemImage(model_file_id, ItemDye::FromPacked(dyes), failed_out);
+}
+
+GwTexture GwDatModule::LoadItemImage(uint32_t model_file_id, const GW::DyeInfo& dye, bool* failed_out, const std::filesystem::path& preferred)
+{
+    static_assert(sizeof(GW::DyeInfo) <= sizeof(uint32_t));
+    uint32_t dye_bits = 0;
+    std::memcpy(&dye_bits, &dye, sizeof(dye));
+    const auto key = std::make_tuple(model_file_id, dye_bits, !preferred.empty());
+    const auto lock = std::scoped_lock(textures_mutex);
+    const auto& img = textures.GetOrCreate(textures.item_images_by_file_id, key);
+    if (BeginDecode(img.get())) {
+        LoadPreferred(img, preferred, [model_file_id, dye](std::vector<uint32_t>& argb, Vec2i& dims) {
+            ItemDye::Transform transform;
+            const auto has_transform = ItemDye::ComputeTransform(dye, transform);
+            return DecodeItemToArgb(model_file_id, has_transform ? &transform : nullptr, argb, dims);
+        });
+    }
     if (failed_out)
         *failed_out = HasFailed(img.get());
-    return &img->m_tex;
+    return {img, &img->m_tex};
 }
 
 
@@ -357,14 +403,67 @@ bool GwDatModule::ReadDatFile(const wchar_t* file_name, std::vector<uint8_t>* by
 
 void GwDatModule::Terminate()
 {
+    stopping = true;
     {
         std::scoped_lock lock(deferred_mutex);
         deferred_decodes.clear();
         deferred_count.store(0, std::memory_order_release);
     }
-    textures_by_file_id.clear();
-    greyscale_textures_by_file_id.clear();
-    item_images_by_file_id.clear();
+    ToolboxModule::Terminate();
+}
+
+IDirect3DTexture9** GwDatModule::RetainLegacySkillImage(const GwTexture& image, const uint32_t skill_id, const void* caller)
+{
+    std::string name = "(unknown module)";
+    HMODULE module = nullptr;
+    if (GetModuleHandleExW(GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS | GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT,
+                           static_cast<LPCWSTR>(caller), &module)) {
+        wchar_t path[MAX_PATH];
+        const auto length = GetModuleFileNameW(module, path, _countof(path));
+        if (length && length < _countof(path)) {
+            const std::wstring_view full_name(path, length);
+            name = TextUtils::WStringToString(full_name.substr(full_name.find_last_of(L"\\/") + 1));
+        }
+    }
+    bool first;
+    {
+        const auto lock = std::scoped_lock(textures_mutex);
+        first = textures.PinLegacy(image, name, skill_id);
+    }
+    if (first) Log::Log("[textures] Legacy GetSkillImage called by %s, first skill %u\n", name.c_str(), skill_id);
+    return image.get();
+}
+
+void GwDatModule::DrawTextureDiagnostics()
+{
+    const auto lock = std::scoped_lock(textures_mutex);
+    const auto stats = textures.Inspect();
+    ImGui::Text("Resident textures    %u (%.2f MiB estimated)", stats.resident, stats.bytes / 1048576.);
+    ImGui::Text("Alpha-only cutouts    %u", stats.alpha);
+    ImGui::Text("Cache entries    %u total, %u held, %u pending, %u failed", stats.entries, stats.held, stats.pending, stats.failed);
+    ImGui::Text("Requests    %llu", textures.requests);
+    ImGui::Text("Evictions    %llu (%.2f MiB estimated)", textures.evicted, textures.evicted_bytes / 1048576.);
+    ImGui::TextDisabled("Idle entries expire after 30 seconds. The cache is checked every 5 seconds.");
+    ImGui::Separator();
+    ImGui::Text("Legacy GetSkillImage    %llu calls, %zu pinned textures", textures.legacy_calls, textures.legacy_images.size());
+    if (textures.legacy_callers.empty()) ImGui::TextDisabled("No legacy calls this session.");
+    for (const auto& [name, caller] : textures.legacy_callers) {
+        ImGui::BulletText("%s    %llu calls, first skill %u", name.c_str(), caller.calls, caller.first_skill);
+    }
+    ImGui::TextWrapped("Pinned textures stay loaded until Toolbox unloads. Memory figures estimate base-level pixels for this cache only.");
+}
+
+void GwDatModule::ReleaseTextures()
+{
+    const auto lock = std::scoped_lock(textures_mutex);
+    const auto stats = textures.Inspect();
+    Log::Log("[textures] Session totals: %llu requests, %llu evicted, %u resident, %u held, %u pending, %u failed, %.2f MiB estimated\n",
+             textures.requests, textures.evicted, stats.resident, stats.held, stats.pending, stats.failed, stats.bytes / 1048576.);
+    Log::Log("[textures] Legacy GetSkillImage: %llu calls, %zu pinned textures\n", textures.legacy_calls, textures.legacy_images.size());
+    for (const auto& [name, caller] : textures.legacy_callers) {
+        Log::Log("[textures] %s: %llu calls, first skill %u\n", name.c_str(), caller.calls, caller.first_skill);
+    }
+    textures.ReleaseAll();
 }
 
 // ============================================================================
@@ -500,6 +599,16 @@ bool GwDatModule::IsLoaded()
 
 void GwDatModule::Update(float)
 {
+    static uint64_t last_sweep = 0;
+    const auto tick = GetTickCount64();
+    if (tick - last_sweep >= GwTextureCache::sweep_ms) {
+        last_sweep = tick;
+        Resources::Instance().EnqueueDxTask([](IDirect3DDevice9*) {
+            if (stopping) return;
+            const auto lock = std::scoped_lock(textures_mutex);
+            textures.Sweep(GetTickCount64());
+        });
+    }
     if (!deferred_count.load(std::memory_order_acquire))
         return;
     if (deferred_retry_in_flight.load(std::memory_order_acquire))

@@ -4,6 +4,7 @@
 
 #include <Modules/Resources.h>
 #include <Modules/ToolboxTheme.h>
+#include <Windows/SettingsWindow.h>
 #include <Utils/FilePersistence.h>
 
 #include "GWToolbox.h"
@@ -201,6 +202,22 @@ ImGuiStyle ToolboxTheme::DefaultTheme()
     style.Colors[ImGuiCol_HeaderHovered] = ImColor(0xCCF03200);
     style.Colors[ImGuiCol_HeaderActive] = ImColor(0xCCFA3C00);
     return style;
+}
+
+void ToolboxTheme::Initialize()
+{
+    ToolboxUIElement::Initialize();
+    for (const auto* label : {
+             "Restore Default", "Global Alpha", "Global Font Scale",
+             "Window Padding", "Window Rounding", "Frame Padding", "Frame Rounding",
+             "Item Spacing", "Item InnerSpacing", "Indent Spacing",
+             "Scrollbar Size", "Scrollbar Rounding", "Grab MinSize", "Grab Rounding",
+             "Window Title Align", "Button Text Align"}) {
+        SettingsWindow::RegisterSearchLabel(SettingsName(), label);
+    }
+    for (auto i = 0; i < ImGuiCol_COUNT; i++) {
+        SettingsWindow::RegisterSearchLabel(SettingsName(), ImGui::GetStyleColorName(i));
+    }
 }
 
 void ToolboxTheme::Terminate()

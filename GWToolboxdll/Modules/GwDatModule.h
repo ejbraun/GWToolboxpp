@@ -1,5 +1,7 @@
 #pragma once
 
+#include <Utils/GwTexture.h>
+
 #include <ToolboxModule.h>
 
 #include <atomic>
@@ -9,6 +11,8 @@
 #include <string>
 #include <unordered_map>
 #include <vector>
+
+namespace GW { struct DyeInfo; }
 
 class GwDatModule : public ToolboxModule {
     GwDatModule() = default;
@@ -25,18 +29,25 @@ public:
     bool HasSettings() override { return false; }
     void Update(float) override;
     void Terminate() override;
+    static void ReleaseTextures();
+    static void DrawTextureDiagnostics();
+    static IDirect3DTexture9** RetainLegacySkillImage(const GwTexture& image, uint32_t skill_id, const void* caller);
 
     // True once the client's Gw.dat has been located and its index parsed (no load attempt of its own).
     static bool IsLoaded();
+    static bool DecodeTexture(uint32_t file_id, std::vector<uint32_t>* argb, uint32_t* width, uint32_t* height);
 
     // --- Texture decoding ---
-    static IDirect3DTexture9** LoadGreyscaleTextureFromFileId(uint32_t file_id);
+    static GwTexture LoadGreyscaleTextureFromFileId(uint32_t file_id);
+    static GwTexture LoadAlphaTextureFromFileId(uint32_t file_id, uint32_t max_size);
     static bool ReadDatFile(const wchar_t* fileHash, std::vector<uint8_t>* bytes_out, uint32_t stream_id = 0);
 
     // stream_id picks a stream within the file; item/armor UI icons live at stream 1 of the model file.
-    static IDirect3DTexture9** LoadTextureFromFileId(uint32_t file_id, uint32_t stream_id = 0);
+    static GwTexture LoadTextureCellFromFileId(uint32_t file_id, uint32_t cell, uint32_t size, const std::filesystem::path& preferred);
+    static GwTexture LoadTextureFromFileId(uint32_t file_id, uint32_t stream_id = 0);
 
-    static IDirect3DTexture9** LoadItemImage(uint32_t model_file_id, uint32_t dyes = 0, bool* failed_out = nullptr);
+    static GwTexture LoadItemImage(uint32_t model_file_id, uint32_t dyes = 0, bool* failed_out = nullptr);
+    static GwTexture LoadItemImage(uint32_t model_file_id, const GW::DyeInfo& dye, bool* failed_out = nullptr, const std::filesystem::path& preferred = {});
 
     // Decodes the texture for file_id from the dat and writes it to disk (format chosen by extension).
     static void SaveTextureFromFileIdToFile(uint32_t file_id, const std::filesystem::path& file_path);

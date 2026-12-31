@@ -157,6 +157,10 @@ file(GLOB SOURCES CONFIGURE_DEPENDS
     "Widgets/Minimap/*.cpp"
     "Windows/*.h"
     "Windows/*.cpp"
+    "Windows/Playbooks/*.cpp"
+    "Windows/Playbooks/*.h"
+    "Windows/EnvironmentAndLighting/*.cpp"
+    "Windows/EnvironmentAndLighting/*.h"
     "Windows/Hotkeys/*.h"
     "Windows/Hotkeys/*.cpp"
     "Windows/Pathfinding/*.h"
@@ -369,11 +373,14 @@ endif(NOT FXC)
 
 file(GLOB HLSL_VERTEX_SHADER_FILES CONFIGURE_DEPENDS
     Widgets/Minimap/Shaders/*_vs.hlsl
+    Windows/EnvironmentAndLighting/Shaders/*_vs.hlsl
 )
 file(GLOB HLSL_PIXEL_SHADER_FILES CONFIGURE_DEPENDS
     Widgets/Minimap/Shaders/*_ps.hlsl
+    Windows/EnvironmentAndLighting/Shaders/*_ps.hlsl
 )
 
+file(GLOB HLSL_INCLUDES CONFIGURE_DEPENDS Windows/EnvironmentAndLighting/Shaders/*.hlsli)
 set_source_files_properties(${HLSL_VERTEX_SHADER_FILES} PROPERTIES ShaderType "vs")
 set_source_files_properties(${HLSL_PIXEL_SHADER_FILES} PROPERTIES ShaderType "ps")
 
@@ -385,6 +392,7 @@ foreach(FILE ${HLSL_VERTEX_SHADER_FILES} ${HLSL_PIXEL_SHADER_FILES})
   add_custom_command(OUTPUT ${OUTPUT_FILE}
                      COMMAND ${FXC} /nologo /E main /T ${shadertype}_3_0 /Vn ${FILE_NOEXT} /O3 /Zi /Fh ${OUTPUT_FILE} ${FILE}
                      MAIN_DEPENDENCY ${FILE}
+        DEPENDS ${HLSL_INCLUDES}
                      COMMENT "HLSL ${FILE}"
                      WORKING_DIRECTORY ${CMAKE_CURRENT_SOURCE_DIR}
                      VERBATIM)

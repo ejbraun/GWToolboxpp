@@ -41,6 +41,7 @@ namespace {
     GW::HookEntry PostProcess_Entry;
     GW::HookEntry GenericValue_Entry;
     GW::HookEntry AgentState_Entry;
+    GW::HookEntry CinematicPlay_Entry;
     GW::HookEntry SpeechBubble_Entry;
     GW::HookEntry ObjectiveDone_Entry;
     GW::HookEntry VanquishComplete_Entry;
@@ -366,6 +367,11 @@ PconsWindow::PconsWindow()
                                     ImVec2(0 / s, 5 / s), ImVec2(49 / s, 54 / s),
                                     ItemID::PahnaiSalad, SkillID::Pahnai_Salad_item_effect, 10));
 
+    pcons.push_back(new PconGeneric("Stalker's Ration", "Stalker", "stalker", L"Stalker's Ration",
+                                    {0, 0}, {1, 1}, 0x5EFED, SkillID::Seek_and_Destroy, 5));
+    pcons.push_back(new PconGeneric("Bird's Eye Compass", "Bird's Eye", "birdseye", L"Bird's Eye Compass",
+                                    {0, 0}, {1, 1}, 0x2595C, SkillID::Birds_Eye_View, 5));
+
     pcons.push_back(new PconScroll("XP scroll", "XP scroll", "scroll", L"Scroll of Hunter's Insight",
                                    {0, 0}, {1, 1}, 20));
 
@@ -443,6 +449,7 @@ void PconsWindow::Initialize()
 
     GW::StoC::RegisterPacketCallback<GW::Packet::StoC::GenericValue>(&GenericValue_Entry, &OnGenericValue);
     GW::StoC::RegisterPacketCallback<GW::Packet::StoC::AgentState>(&AgentState_Entry, &OnAgentState);
+    GW::StoC::RegisterPacketCallback<GW::Packet::StoC::CinematicPlay>(&CinematicPlay_Entry, &OnCinematic);
     GW::Chat::CreateCommand(&ChatCmd_HookEntry, L"pcons", &CmdPcons);
 }
 
@@ -450,6 +457,9 @@ void PconsWindow::Terminate()
 {
     ToolboxWindow::Terminate();
     GW::UI::RemoveUIMessageCallback(&OnUIMessage_HookEntry);
+    GW::StoC::RemoveCallback<GW::Packet::StoC::GenericValue>(&GenericValue_Entry);
+    GW::StoC::RemoveCallback<GW::Packet::StoC::AgentState>(&AgentState_Entry);
+    GW::StoC::RemoveCallback<GW::Packet::StoC::CinematicPlay>(&CinematicPlay_Entry);
     for (Pcon* pcon : pcons) {
         delete pcon;
     }
@@ -496,6 +506,13 @@ void PconsWindow::OnAgentState(GW::HookStatus*, GW::Packet::StoC::AgentState* pa
 {
     if (PconAlcohol::suppress_drunk_emotes && pak->agent_id == GW::Agents::GetObservingId() && pak->state & 0x2000) {
         pak->state ^= 0x2000;
+    }
+}
+
+void PconsWindow::OnCinematic(const GW::HookStatus*, const GW::Packet::StoC::CinematicPlay* pak)
+{
+    if (pak->play && enabled && Instance().settings.disable_cons_on_cinematic) {
+        Instance().SetEnabled(false);
     }
 }
 
@@ -973,6 +990,8 @@ void PconsWindow::DrawSettingsInternal()
     ImGui::Checkbox("Auto Disable on Dungeon completion", &settings.disable_cons_on_dungeon_completion);
     ImGui::NextSpacedElement();
     ImGui::Checkbox("Auto Disable on Mission completion", &settings.disable_cons_on_mission_completion);
+    ImGui::NextSpacedElement();
+    ImGui::Checkbox("Auto Disable on cinematic", &settings.disable_cons_on_cinematic);
     ImGui::NextSpacedElement();
     ImGui::CheckboxWithHelp("Auto Disable in final room of Urgoz/Deep", &settings.disable_cons_in_final_room, disable_cons_in_final_room_hint);
     ImGui::NextSpacedElement();

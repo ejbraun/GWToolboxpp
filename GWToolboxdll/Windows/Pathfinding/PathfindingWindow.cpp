@@ -430,9 +430,19 @@ namespace {
             return nullptr;
         }
 
+        const auto live_map_context = map_id == GW::Map::GetMapID() ? GW::GetMapContext() : nullptr;
+        const auto matches_live_bounds = [live_map_context](const Pathing::PathingMapData* data) {
+            return !live_map_context || (data
+                && data->bounds_min.x == live_map_context->start_pos.x
+                && data->bounds_min.y == live_map_context->start_pos.y
+                && data->bounds_max.x == live_map_context->end_pos.x
+                && data->bounds_max.y == live_map_context->end_pos.y);
+        };
+
         // Fast path: file already resident. readFromDat routes into the game's serialized file subsystem, so re-reading it every recompute stalls the game thread; file_id alone keys the map within a session (mirrors GetMilepathForMap).
         for (const auto& [hash, mp] : mile_paths_by_coords) {
             if (static_cast<uint32_t>(hash & 0xFFFFFFFF) == fid) {
+                if (!matches_live_bounds(mp->GetMapData())) continue;
                 TouchLru(hash);
                 return mp;
             }
@@ -444,8 +454,10 @@ namespace {
             if (const auto mc = GW::GetMapContext(); mc && mc->path && mc->path->staticData) {
                 const auto ctx_hash = static_cast<uint64_t>(map_id) | (static_cast<uint64_t>(mc->path->pathNodes.size()) << 32);
                 if (const auto it = mile_paths_by_coords.find(ctx_hash); it != mile_paths_by_coords.end()) {
-                    TouchLru(ctx_hash);
-                    return it->second;
+                    if (matches_live_bounds(it->second->GetMapData())) {
+                        TouchLru(ctx_hash);
+                        return it->second;
+                    }
                 }
             }
         }
@@ -472,8 +484,8 @@ namespace {
             if (!Pathing::LoadFromMapContext(GW::GetMapContext(), fid, &ctx_data)) {
                 PATH_LOG_ERROR("LoadMapFromDAT: Context parse failed for map %d file_id=%u", (int)map_id, fid);
             }
-            else if (ctx_data.bounds_max.x != dat_data.bounds_max.x || ctx_data.bounds_max.y != dat_data.bounds_max.y) {
-                PATH_LOG_ERROR("LoadMapFromDAT: Context bounds_max dont match DAT portals for the current map, file_id=%u - check InfoWindow to update the map file id for this map! Using map context data for now.", fid);
+            else if (!matches_live_bounds(&dat_data)) {
+                PATH_LOG_ERROR("LoadMapFromDAT: Context bounds dont match DAT portals for the current map, file_id=%u - check InfoWindow to update the map file id for this map! Using map context data for now.", fid);
                 chosen = &ctx_data;
             }
         }
@@ -2317,11 +2329,6 @@ namespace {
         {GW::Constants::MapID::Domain_of_Anguish, 0x3452b}, // outpost = shared torment gate room; explorable = 0x3584f
     };
 
-    bool IsDualInstanceMap(GW::Constants::MapID map_id)
-    {
-        return std::ranges::any_of(outpost_file_id_overrides, [map_id](const auto& e) { return e.first == map_id; });
-    }
-
     uint32_t GetMapFileId(GW::Constants::MapID map_id)
     {
         if (map_id == GW::Map::GetMapID() && GW::Map::GetInstanceType() == GW::Constants::InstanceType::Outpost) {
@@ -2416,11 +2423,8 @@ namespace {
                     }
                 }
 
-                if (IsDualInstanceMap(packet->map_id)) {
-                    ++map_load_generation;
-                    GameWorldRenderer::ClearNavmeshLines();
-                    GameWorldRenderer::SetNavmeshWorldMapLines(GW::Constants::MapID::None, {});
-                }
+                ++map_load_generation;
+                GameWorldRenderer::RequestClearNavmeshLines();
 
                 // Clear all lines on map change to avoid stale renders
                 ClearBoundsLines();
@@ -2472,12 +2476,12 @@ static void UpdateNavmeshOverlay()
     static GW::Constants::MapID built_map = GW::Constants::MapID::None;
     static uint32_t built_generation = 0;
     static GW::GamePos last_build_pos{};
-    static std::vector<Pathing::NavMesh::DebugEdge> cached_edges; // whole-map edges, extracted once per map
+    static std::vector<Pathing::NavMesh::DebugEdge> cached_edges;
     if (!settings.draw_navmesh_overlay) {
         if (was_on) {
             GameWorldRenderer::ClearNavmeshLines();
-            DeferRemoveLines(navmesh_edge_lines); // drop any lines left by the old per-line path
-            cached_edges.clear();
+            DeferRemoveLines(navmesh_edge_lines);
+            decltype(cached_edges){}.swap(cached_edges);
             built_map = GW::Constants::MapID::None;
             was_on = false;
         }
@@ -2487,32 +2491,37 @@ static void UpdateNavmeshOverlay()
 
     const auto cur_map = GW::Map::GetMapID();
     const auto me = GW::Agents::GetControlledCharacter();
+    if (!me) return;
     const bool map_changed = cur_map != built_map || built_generation != map_load_generation;
-    float moved2 = 1e30f;
-    if (me && !map_changed) { const float dx = me->pos.x - last_build_pos.x, dy = me->pos.y - last_build_pos.y; moved2 = dx * dx + dy * dy; }
-    if (!map_changed && moved2 < 600.f * 600.f) return; // near set still fresh; nothing to rebuild
+    if (!map_changed) {
+        const auto dx = me->pos.x - last_build_pos.x;
+        const auto dy = me->pos.y - last_build_pos.y;
+        if (dx * dx + dy * dy < 600.f * 600.f) return;
+    }
 
-    auto* mp = GetResidentMilepathOrPrewarm(); // Draw runs on the game thread — must not block on a DAT read
+    auto* mp = GetResidentMilepathOrPrewarm();
     if (!mp || !mp->ready()) return;
     auto* nav = mp->GetNavMeshForDebug();
     if (!nav || !nav->IsReady()) {
         static Pathing::MilePath* build_requested = nullptr;
-        if (build_requested != mp && !mp->build_failed()) {
+        static uint32_t build_requested_generation = 0;
+        if ((build_requested != mp || build_requested_generation != map_load_generation) && !mp->build_failed()) {
             build_requested = mp;
+            build_requested_generation = map_load_generation;
             Resources::EnqueueWorkerTask([mp] { mp->EnsureFullBuild(); });
         }
         return;
     }
 
     auto edge_color = [](const Pathing::NavMesh::DebugEdge& e) -> unsigned int {
-        const bool hi = e.a.zplane != 0; // edges off the ground plane get the "hi" colour
+        const bool hi = e.a.zplane != 0;
         return e.wall ? (hi ? settings.navmesh_wall_color_hi : settings.navmesh_wall_color)
                       : (hi ? settings.navmesh_connection_color_hi : settings.navmesh_connection_color);
     };
 
     if (map_changed) {
         cached_edges.clear();
-        nav->DebugExtractEdges(cached_edges); // extract the whole mesh once; re-cull cheaply on movement
+        nav->DebugExtractEdges(cached_edges);
         // Hand the FULL mesh to the 2D world map (it's flat + cheap there, no draping / no per-move re-cull needed).
         std::vector<GameWorldRenderer::BatchedLine> full;
         full.reserve(cached_edges.size());
@@ -2527,14 +2536,15 @@ static void UpdateNavmeshOverlay()
     std::vector<GameWorldRenderer::BatchedLine> lines;
     lines.reserve(cached_edges.size());
     for (const auto& e : cached_edges) {
-        if (me) { const float dx = me->pos.x - e.a.x, dy = me->pos.y - e.a.y; if (dx * dx + dy * dy > range2) continue; }
+        const float dx = me->pos.x - e.a.x, dy = me->pos.y - e.a.y;
+        if (dx * dx + dy * dy > range2) continue;
         lines.push_back({e.a, e.b, edge_color(e)});
     }
     GameWorldRenderer::SetNavmeshLines(cur_map, std::move(lines));
     if (map_changed) Log::Log("[navmesh] overlay rebuilt: map=%d gen=%u edges=%d", (int)cur_map, map_load_generation, (int)cached_edges.size());
     built_map = cur_map;
     built_generation = map_load_generation;
-    if (me) last_build_pos = me->pos;
+    last_build_pos = me->pos;
 }
 
 float PathfindingWindow::GetPathRecalcDistance() { return settings.path_recalc_distance; }
@@ -2744,6 +2754,13 @@ void PathfindingWindow::Terminate()
     map_id_to_file_hash.clear();
     delete astar;
     astar = nullptr;
+}
+
+uint32_t PathfindingWindow::GetMapFileId(GW::Constants::MapID map_id, GW::Constants::InstanceType instance)
+{
+    if (map_id == GW::Constants::MapID::Domain_of_Anguish)
+        return instance == GW::Constants::InstanceType::Outpost ? 0x3452b : 0x3584f;
+    return ::GetMapFileId(map_id);
 }
 
 uint32_t PathfindingWindow::GetMapFileId(GW::Constants::MapID map_id)

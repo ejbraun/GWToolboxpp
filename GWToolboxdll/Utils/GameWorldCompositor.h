@@ -1,5 +1,7 @@
 #pragma once
 
+#include <Utils/GraphicsLog.h>
+
 #include <functional>
 #include <d3d9.h>
 
@@ -16,6 +18,8 @@ namespace GameWorldCompositor {
     // A module that can also draw on top of the UI should fall back to that when this is false.
     [[nodiscard]] bool IsActive();
     [[nodiscard]] bool HasFailed();
+    GraphicsLog& GetLog();
+    void DrawStatus();
 
     // Reset the once-per-frame draw guard. Must be called exactly once per rendered frame.
     void BeginFrame();

@@ -96,11 +96,16 @@ namespace GW {
             return map_info && ((map_info->flags & bogus_area_info_flags) == bogus_area_info_flags || (map_info->flags & debug_area_info_flag) != 0);
         }
 
-        bool GetMapWorldMapBounds(GW::AreaInfo* map, ImRect* out)
+        bool GetMapWorldMapBounds(GW::AreaInfo* map, ImRect* out, GW::Constants::InstanceType observed)
         {
             if (!map) return false;
-            auto bounds = &map->icon_start_x;
-            if (*bounds == 0) bounds = &map->icon_start_x_dupe;
+            const auto is_empty = [](const auto* rect) {
+                return rect[0] == 0 && rect[1] == 0 && rect[2] == 0 && rect[3] == 0;
+            };
+            const auto* primary = &map->icon_start_x;
+            const auto* dupe = &map->icon_start_x_dupe;
+            const bool use_dupe = observed == GW::Constants::InstanceType::Outpost ? is_empty(primary) : !is_empty(dupe);
+            const auto* bounds = use_dupe ? dupe : primary;
 
             // NB: Even though area info holds map bounds as uints, the world map uses signed floats anyway - a cast should be fine here.
             *out = {{static_cast<float>(bounds[0]), static_cast<float>(bounds[1])}, {static_cast<float>(bounds[2]), static_cast<float>(bounds[3])}};
@@ -137,6 +142,14 @@ namespace GW {
                 case MapID::The_Elusive_Golemancer_mission:
                 case MapID::Genius_Operated_Living_Enchanted_Manifestation_mission:
                     return {TitleID::Deldrimor};
+                case MapID::Turais_Procession:
+                case MapID::Jennurs_Horde:
+                case MapID::Nundu_Bay:
+                case MapID::Dzagonur_Bastion:
+                case MapID::Yatendi_Canyons:
+                case MapID::Vehtendi_Valley:
+                case MapID::Forum_Highlands:
+                case MapID::The_Mirror_of_Lyss:
                 // Lightbringer: Grand Court of Sebelkeh mission has Margonites (would otherwise show Sunspear by continent)
                 case MapID::Grand_Court_of_Sebelkeh:
                     return {TitleID::Lightbringer};
@@ -470,7 +483,7 @@ namespace GW {
                 arr.m_buffer = new_buf;
                 arr.m_capacity++;
             }
-            arr.m_buffer[arr.m_size] = element;
+            memcpy(&arr.m_buffer[arr.m_size], &element, sizeof(T));
             return &arr.m_buffer[arr.m_size++];
         }
 
@@ -861,11 +874,30 @@ namespace GW {
         // The full ID is 0x0f000000 | skill_id, making it deterministic and recyclable per skill.
         static constexpr uint32_t custom_effect_id_base = 0x0f000000;
 
+        EffectArray* GetOrCreateAgentEffects(uint32_t agent_id)
+        {
+            if (!agent_id) return nullptr;
+            auto agent_effects = GW::Effects::GetAgentEffects(agent_id);
+            if (agent_effects) return agent_effects;
+            auto effects_array = GW::Effects::GetPartyEffectsArray();
+            if (!effects_array) return nullptr;
+            AgentEffects e;
+            e.agent_id = agent_id;
+            memset(&e.buffs, 0, sizeof(e.buffs));
+            memset(&e.effects, 0, sizeof(e.effects));
+            // The game grows these arrays by m_param and divides by it, so use its own defaults.
+            e.buffs.m_param = 0x10;
+            e.effects.m_param = 10;
+            GW::MemoryMgr::AddToGuildWarsArray(*effects_array, e);
+            return GW::Effects::GetAgentEffects(agent_id);
+        }
+
+
         uint32_t AddCustomEffect(const GW::Constants::SkillID skill_id, const float duration_seconds)
         {
-            const auto player_effects = GW::Effects::GetPlayerEffectsArray();
+            const auto player_effects = GW::Effects::GetOrCreateAgentEffects(GW::Agents::GetControlledCharacterId());
             if (!player_effects) return 0;
-            auto& arr = player_effects->effects;
+            auto& arr = *player_effects;
 
             const uint32_t target_id = custom_effect_id_base | static_cast<uint32_t>(skill_id);
 

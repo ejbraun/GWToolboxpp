@@ -45,6 +45,7 @@ public:
     void LoadDefaultColors();
     void LoadDefaultSizes();
 
+    static bool IsMarked(uint32_t agent_id);
     Color GetProfessionColor(uint32_t profession) const
     {
         return profession < _countof(profession_colors) ? profession_colors[profession] : 0;
@@ -198,6 +199,7 @@ private:
     void Enqueue(const GW::Agent* agent, const CustomAgent* ca = nullptr);
     void Enqueue(Shape_e shape, const GW::Agent* agent, float size, Color color);
     void Enqueue(Shape_e shape, const GW::MapProp* agent, float size, Color color);
+    void EnqueueCircle(const RenderPosition& pos, float radius, Color color, Color modifier, bool filled, float line_thickness);
     void Enqueue(Shape_e shape, const RenderPosition& pos, float size, Color color, Color modifier = 0);
 
     std::vector<const CustomAgent*>* GetCustomAgentsToDraw(const GW::Agent* agent);

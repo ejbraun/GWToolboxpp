@@ -47,10 +47,15 @@ namespace GW {
         /* +h0004 */ uint32_t h0004;            // always 2 ?
         /* +h0008 */ void* model_handle;            // Ptr PlayerModelFile?
         /* +h000C */ uint32_t h000C;            // 
-        /* +h0010 */ ItemData* left_hand_ptr;   // Ptr Bow, Hammer, Focus, Daggers, Scythe
-        /* +h0014 */ ItemData* right_hand_ptr;  // Ptr Sword, Spear, Staff, Daggers, Axe, Zepter, Bundle
-        /* +h0018 */ uint32_t h0018;            // 
-        /* +h001C */ ItemData* shield_ptr;      // Ptr Shield
+        union {
+            uint32_t link_model_handles[4];
+            struct {
+                /* +h0010 */ ItemData* left_hand_ptr;   // Ptr Bow, Hammer, Focus, Daggers, Scythe
+                /* +h0014 */ ItemData* right_hand_ptr;  // Ptr Sword, Spear, Staff, Daggers, Axe, Zepter, Bundle
+                /* +h0018 */ uint32_t h0018;            //
+                /* +h001C */ ItemData* shield_ptr;      // Ptr Shield
+            };
+        };
         /* +h0020 */ uint8_t left_hand_map;     // Weapon1     None = 9, Bow = 0, Hammer = 0, Focus = 1, Daggers = 0, Scythe = 0
         /* +h0021 */ uint8_t right_hand_map;    // Weapon2     None = 9, Sword = 0, Spear = 0, Staff = 0, Daggers = 0, Axe = 0, Zepter = 0, Bundle
         /* +h0022 */ uint8_t head_map;          // Head        None = 9, Headpiece Ele = 4
@@ -185,7 +190,7 @@ namespace GW {
         /* +h0054 */ float rotation_sin; // sine of rotation
         /* +h0058 */ NameTagFlags name_properties; // Bitmap basically telling what the agent is
         /* +h005C */ uint32_t ground;
-        /* +h0060 */ uint32_t h0060;
+        /* +h0060 */ union { uint32_t h0060; uint32_t model_handle; };
         /* +h0064 */ Vec3f terrain_normal;
         /* +h0070 */ uint8_t  h0070[4];
         union {

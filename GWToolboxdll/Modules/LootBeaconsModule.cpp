@@ -10,6 +10,7 @@
 #include <GWCA/Managers/ChatMgr.h>
 #include <GWCA/Managers/ItemMgr.h>
 #include <GWCA/Managers/MapMgr.h>
+#include <GWCA/Managers/UIMgr.h>
 
 #include <Color.h>
 #include <D3DContainers.h>
@@ -18,7 +19,7 @@
 #include <Modules/GwDatModule.h>
 #include <Modules/LootBeaconsModule.h>
 #include <Modules/PriceCheckerModule.h>
-#include <Utils/EncString.h>
+#include <Timer.h>
 #include <Utils/GameWorldCompositor.h>
 #include <Utils/SettingsRegistry.h>
 #include <Utils/TerrainDrape.h>
@@ -33,25 +34,29 @@
 // namespace) so glaze's reflection can create the required external-linkage template specialisation.
 struct NameBeacon {
     std::string match;
-    Colors::SettingColor color = Colors::ARGB(170, 0, 255, 255);
+    Colors::SettingColor color = Colors::Empty();
+    uint32_t rarities = 0x1f;
     bool enabled = true;
 };
 
+struct LegacyNameBeaconRarity {
+    GW::Constants::Rarity rarity = GW::Constants::Rarity::Unknown;
+};
+
 namespace {
-    constexpr int kMaxBuildsPerFrame = 4;   // caps terrain-drape heightfield builds spent per frame
-    constexpr int kDrapeGrid = 16;          // heightfield resolution sampled across a beacon's footprint
-    constexpr int kRingDivs = 16;           // ring quad subdivision, so the sprite bends to follow the ground
-    constexpr uint32_t kScanIntervalMs = 250; // item agents don't move; classification only needs a coarse tick
+    constexpr int kMaxBuildsPerFrame = 4;           // caps terrain-drape heightfield builds spent per frame
+    constexpr int kDrapeGrid = 16;                  // heightfield resolution sampled across a beacon's footprint
+    constexpr int kRingDivs = 16;                   // ring quad subdivision, so the sprite bends to follow the ground
     constexpr uint32_t kRingTextureFileId = 0x2381; // GW dat texture for the pulsing ring sprite
 
     // Not user-configurable.
-    constexpr float kRingSpacing = 4.f;    // gwinches, how far the two rings start from the true diameter
-    constexpr float kRingDiameter = 90.f;  // the true diameter the two rings pulse toward/away from
+    constexpr float kRingSpacing = 4.f;   // gwinches, how far the two rings start from the true diameter
+    constexpr float kRingDiameter = 90.f; // the true diameter the two rings pulse toward/away from
     constexpr float kTrueRingRadius = kRingDiameter * 0.5f;
     constexpr float kFieldRadius = kRingDiameter * 0.5f + kRingSpacing; // footprint half-extent = the largest ring radius
-    constexpr float kBeamWidth = 35.f;     // beam width
-    constexpr float kBeamOpacity = 1.f;    // beam is unpulsed and always drawn at full opacity
-    constexpr float kPulseInterval = 0.85f; // seconds for the two rings to go from spread apart to meeting in the middle
+    constexpr float kBeamWidth = 35.f;                                  // beam width
+    constexpr float kBeamOpacity = 1.f;                                 // beam is unpulsed and always drawn at full opacity
+    constexpr float kPulseInterval = 0.85f;                             // seconds for the two rings to go from spread apart to meeting in the middle
     constexpr float kNoDistanceLimit = 1e9f;
 
     float beam_height = 225.f;
@@ -78,34 +83,14 @@ namespace {
 
     std::vector<NameBeacon> name_beacons;
 
-    struct CachedName {
-        GuiUtils::EncString enc;
-        std::wstring decoded;
-    };
-    std::map<std::wstring, CachedName> decoded_item_names; // keyed by the encoded name
-
-    // Decoded item name, or nullptr while the async decode is still pending (a scan tick or two).
-    const std::wstring* DecodedItemName(const GW::Item& item)
-    {
-        const wchar_t* name_enc = nullptr;
-        if (item.single_item_name && *item.single_item_name) name_enc = item.single_item_name;
-        else if (item.name_enc && *item.name_enc) name_enc = item.name_enc;
-        if (!name_enc) return nullptr;
-        auto& cached = decoded_item_names[name_enc];
-        if (cached.decoded.empty()) {
-            cached.decoded = cached.enc.reset(name_enc)->wstring();
-            if (cached.decoded.empty()) return nullptr;
-        }
-        return &cached.decoded;
-    }
-
     // Parsed form of the enabled rules; rebuilt only when the list changes, since building a regex isn't free.
     struct CompiledNameBeacon {
         TextUtils::SearchPattern<wchar_t> pattern;
         Color color = 0;
+        uint32_t rarities = 0;
     };
     std::vector<CompiledNameBeacon> compiled_name_beacons;
-    std::vector<size_t> invalid_name_beacons; // rules whose regex didn't parse, flagged in the settings panel
+    std::vector<size_t> invalid_name_beacons;
     bool name_beacons_dirty = true;
 
     void CompileNameBeacons()
@@ -121,11 +106,11 @@ namespace {
                 invalid_name_beacons.push_back(i);
                 continue;
             }
-            compiled_name_beacons.emplace_back(std::move(pattern), name_beacon.color.value);
+            compiled_name_beacons.emplace_back(std::move(pattern), name_beacon.color.value, name_beacon.rarities);
         }
     }
 
-    constexpr int kRarityBeaconAlpha = 170; // beam/ring alpha; the palette itself is opaque (0xFF)
+    constexpr int kRarityBeaconAlpha = 170;
 
     // A rarity beacon isn't user-colourable: it always takes the exact hue the client paints the
     // item's name (GW::Chat::TextColor), so the beacon matches the nametag drawn for that drop.
@@ -133,12 +118,23 @@ namespace {
     {
         uint32_t argb; // palette entries are 0xAARRGGBB
         switch (rarity) {
-            case GW::Constants::Rarity::White: argb = GW::Chat::TextColor::ColorItemCommon; break;
-            case GW::Constants::Rarity::Blue: argb = GW::Chat::TextColor::ColorItemEnhance; break;
-            case GW::Constants::Rarity::Purple: argb = GW::Chat::TextColor::ColorItemUncommon; break;
-            case GW::Constants::Rarity::Gold: argb = GW::Chat::TextColor::ColorItemRare; break;
-            case GW::Constants::Rarity::Green: argb = GW::Chat::TextColor::ColorItemUnique; break;
-            default: return 0;
+            case GW::Constants::Rarity::White:
+                argb = GW::Chat::TextColor::ColorItemCommon;
+                break;
+            case GW::Constants::Rarity::Blue:
+                argb = GW::Chat::TextColor::ColorItemEnhance;
+                break;
+            case GW::Constants::Rarity::Purple:
+                argb = GW::Chat::TextColor::ColorItemUncommon;
+                break;
+            case GW::Constants::Rarity::Gold:
+                argb = GW::Chat::TextColor::ColorItemRare;
+                break;
+            case GW::Constants::Rarity::Green:
+                argb = GW::Chat::TextColor::ColorItemUnique;
+                break;
+            default:
+                return 0;
         }
         return Colors::ARGB(kRarityBeaconAlpha, (argb >> 16) & 0xFF, (argb >> 8) & 0xFF, argb & 0xFF);
     }
@@ -170,17 +166,19 @@ namespace {
     };
 
     std::unordered_map<uint32_t, Beacon> beacons;
+    std::unordered_set<uint32_t> pending_agent_ids;
     std::vector<BeaconVertex> scratch;
     std::vector<RingVertex> ring_scratch;
     uint32_t scan_counter = 0;
-    uint64_t last_scan_tick = 0;
     bool beacons_dirty = false;
+    bool pending_full_scan = false;
+    GW::HookEntry agent_ui_message_entry;
     int compositor_token = 0;
 
     IDirect3DVertexShader9* ring_vs = nullptr;
     IDirect3DPixelShader9* ring_ps = nullptr;
     IDirect3DVertexDeclaration9* ring_decl = nullptr;
-    IDirect3DTexture9** ring_tex_pp = nullptr;
+    GwTexture ring_tex_pp = nullptr;
     bool ring_texture_requested = false;
 
     DWORD WithAlpha(const Color color, const float alpha_factor)
@@ -194,10 +192,7 @@ namespace {
     {
         if (ring_vs && ring_ps && ring_decl) return true;
         constexpr D3DVERTEXELEMENT9 decl[] = {
-            {0, 0, D3DDECLTYPE_FLOAT3, D3DDECLMETHOD_DEFAULT, D3DDECLUSAGE_POSITION, 0},
-            {0, 12, D3DDECLTYPE_D3DCOLOR, D3DDECLMETHOD_DEFAULT, D3DDECLUSAGE_COLOR, 0},
-            {0, 16, D3DDECLTYPE_FLOAT2, D3DDECLMETHOD_DEFAULT, D3DDECLUSAGE_TEXCOORD, 0},
-            D3DDECL_END()
+            {0, 0, D3DDECLTYPE_FLOAT3, D3DDECLMETHOD_DEFAULT, D3DDECLUSAGE_POSITION, 0}, {0, 12, D3DDECLTYPE_D3DCOLOR, D3DDECLMETHOD_DEFAULT, D3DDECLUSAGE_COLOR, 0}, {0, 16, D3DDECLTYPE_FLOAT2, D3DDECLMETHOD_DEFAULT, D3DDECLUSAGE_TEXCOORD, 0}, D3DDECL_END()
         };
         if (!ring_decl && device->CreateVertexDeclaration(decl, &ring_decl) != D3D_OK) return false;
         if (!ring_vs && device->CreateVertexShader(reinterpret_cast<const DWORD*>(&loot_beacon_ring_vs), &ring_vs) != D3D_OK) return false;
@@ -277,31 +272,35 @@ namespace {
     {
         const float factor = radius / kTrueRingRadius;
         for (const RingVertex& v : cache) {
-            out.push_back({beacon.pos.x + (v.x - beacon.pos.x) * factor,
-                           beacon.pos.y + (v.y - beacon.pos.y) * factor,
-                           beacon.z + (v.z - beacon.z) * factor,
-                           col, v.u, v.v});
+            out.push_back({beacon.pos.x + (v.x - beacon.pos.x) * factor, beacon.pos.y + (v.y - beacon.pos.y) * factor, beacon.z + (v.z - beacon.z) * factor, col, v.u, v.v});
         }
     }
 
-    void Classify(const GW::AgentItem& agent_item, const GW::Item& item, const uint32_t my_agent_id, Beacon& beacon)
+    void Classify(const GW::AgentItem* agent_item, const GW::Item* item, const std::wstring_view item_name = {})
     {
-        const bool mine = !agent_item.owner || agent_item.owner == my_agent_id;
+        if (!(agent_item && item)) return;
+        if (name_beacons_dirty) CompileNameBeacons();
+        auto& beacon = beacons[agent_item->agent_id];
+        beacon.seen = scan_counter;
+        beacon.pos = {agent_item->pos.x, agent_item->pos.y};
+        beacon.z = agent_item->z;
+        beacon.zplane = agent_item->pos.zplane;
+        const bool mine = !agent_item->owner || agent_item->owner == GW::Agents::GetControlledCharacterId();
         beacon.dimmed = !mine;
         Color color = 0;
         bool draw = false;
         if (mine || show_reserved_for_others) {
-            // Name rules outrank value and rarity, and the first one that matches wins - so the user
-            // can order the list by priority.
-            if (const auto* item_name = compiled_name_beacons.empty() ? nullptr : DecodedItemName(item)) {
+            const auto rarity = GW::Items::GetRarity(item);
+            if (!item_name.empty()) {
                 for (const auto& name_beacon : compiled_name_beacons) {
-                    if (!name_beacon.pattern.Matches(*item_name)) continue;
-                    beacon.color = name_beacon.color;
+                    if (rarity == GW::Constants::Rarity::Unknown || !(name_beacon.rarities & (1u << static_cast<uint32_t>(rarity)))) continue;
+                    if (!name_beacon.pattern.Matches(item_name)) continue;
+                    beacon.color = Colors::IsVisible(name_beacon.color) ? name_beacon.color : RarityBeaconColor(rarity);
                     beacon.draw = true;
                     return;
                 }
             }
-            const uint32_t price = PriceCheckerModule::GetPriceByItem(&item);
+            const uint32_t price = PriceCheckerModule::GetPriceByItem(item);
             const ValueBeacon* by_value = nullptr;
             for (const auto* value : {&value_low, &value_high}) {
                 if (value->enabled && value->threshold > 0 && price >= static_cast<uint32_t>(value->threshold)) {
@@ -313,15 +312,25 @@ namespace {
                 draw = true;
             }
             else {
-                const auto rarity = GW::Items::GetRarity(&item);
                 const RarityBeacon* by_rarity = nullptr;
                 switch (rarity) {
-                    case GW::Constants::Rarity::White: by_rarity = &rarity_white; break;
-                    case GW::Constants::Rarity::Blue: by_rarity = &rarity_blue; break;
-                    case GW::Constants::Rarity::Purple: by_rarity = &rarity_purple; break;
-                    case GW::Constants::Rarity::Gold: by_rarity = &rarity_gold; break;
-                    case GW::Constants::Rarity::Green: by_rarity = &rarity_green; break;
-                    default: break;
+                    case GW::Constants::Rarity::White:
+                        by_rarity = &rarity_white;
+                        break;
+                    case GW::Constants::Rarity::Blue:
+                        by_rarity = &rarity_blue;
+                        break;
+                    case GW::Constants::Rarity::Purple:
+                        by_rarity = &rarity_purple;
+                        break;
+                    case GW::Constants::Rarity::Gold:
+                        by_rarity = &rarity_gold;
+                        break;
+                    case GW::Constants::Rarity::Green:
+                        by_rarity = &rarity_green;
+                        break;
+                    default:
+                        break;
                 }
                 if (by_rarity && by_rarity->enabled) {
                     color = RarityBeaconColor(rarity);
@@ -333,6 +342,29 @@ namespace {
         beacon.draw = draw;
     }
 
+    void OnItemNameDecoded(void* wparam, const wchar_t* decoded);
+
+    void ProcessItemAgent(const GW::AgentItem* agent_item, const GW::Item* item)
+    {
+        if (!(agent_item && item)) return;
+        Classify(agent_item, item);
+        if (compiled_name_beacons.empty()) return;
+        const wchar_t* name_enc = item->single_item_name && *item->single_item_name ? item->single_item_name : item->name_enc;
+        if (name_enc && *name_enc) {
+            GW::UI::AsyncDecodeStr(name_enc, OnItemNameDecoded, reinterpret_cast<void*>(static_cast<uintptr_t>(agent_item->agent_id)));
+        }
+    }
+
+    void OnItemNameDecoded(void* wparam, const wchar_t* decoded)
+    {
+        const auto agent_id = static_cast<uint32_t>(reinterpret_cast<uintptr_t>(wparam));
+        const auto* agent = GW::Agents::GetAgentByID(agent_id);
+        const auto* agent_item = agent ? agent->GetAsAgentItem() : nullptr;
+        const auto* item = agent_item ? GW::Items::GetItemById(agent_item->item_id) : nullptr;
+        const auto item_name = TextUtils::StripTags(TextUtils::Replace(decoded ? decoded : L"", L"<brx>", L"\n"));
+        Classify(agent_item, item, item_name);
+    }
+
     void ScanItems()
     {
         ++scan_counter;
@@ -341,21 +373,53 @@ namespace {
             beacons.clear();
             return;
         }
-        const auto my_agent_id = GW::Agents::GetControlledCharacterId();
-        if (name_beacons_dirty) CompileNameBeacons();
         for (const auto* agent : *agents) {
             const auto* agent_item = agent ? agent->GetAsAgentItem() : nullptr;
-            if (!agent_item) continue;
-            const auto* item = GW::Items::GetItemById(agent_item->item_id);
-            if (!item) continue;
-            auto& beacon = beacons[agent_item->agent_id];
-            beacon.seen = scan_counter;
-            beacon.pos = {agent_item->pos.x, agent_item->pos.y};
-            beacon.z = agent_item->z;
-            beacon.zplane = agent_item->pos.zplane;
-            Classify(*agent_item, *item, my_agent_id, beacon);
+            ProcessItemAgent(agent_item, agent_item ? GW::Items::GetItemById(agent_item->item_id) : nullptr);
         }
-        std::erase_if(beacons, [](const auto& entry) { return entry.second.seen != scan_counter; });
+        std::erase_if(beacons, [](const auto& entry) {
+            return entry.second.seen != scan_counter;
+        });
+    }
+
+    void OnPostUIMessage(GW::HookStatus*, const GW::UI::UIMessage message_id, void* wparam, void*)
+    {
+        switch (message_id) {
+            case GW::UI::UIMessage::kShowAgentNameTag: {
+                const auto* info = static_cast<const GW::UI::AgentNameTagInfo*>(wparam);
+                if (info) pending_agent_ids.insert(info->agent_id);
+                break;
+            }
+            case GW::UI::UIMessage::kHideAgentNameTag: {
+                const auto agent_id = reinterpret_cast<uint32_t>(wparam);
+                if (GW::Agents::GetAgentByID(agent_id)) break;
+                pending_agent_ids.erase(agent_id);
+                beacons.erase(agent_id);
+                break;
+            }
+            case GW::UI::UIMessage::kMapLoaded:
+                pending_full_scan = true;
+                break;
+            default:
+                break;
+        }
+    }
+
+    void RefreshBeacons()
+    {
+        if (!beacons_dirty) return;
+        beacons_dirty = false;
+        for (auto it = beacons.begin(); it != beacons.end();) {
+            const auto* agent = GW::Agents::GetAgentByID(it->first);
+            const auto* agent_item = agent ? agent->GetAsAgentItem() : nullptr;
+            const auto* item = agent_item ? GW::Items::GetItemById(agent_item->item_id) : nullptr;
+            if (!item) {
+                it = beacons.erase(it);
+                continue;
+            }
+            ProcessItemAgent(agent_item, item);
+            ++it;
+        }
     }
 
     constexpr float kBeamSolidFraction = 0.25f; // bottom fraction of the beam height that stays fully solid before fading
@@ -421,18 +485,27 @@ void LootBeaconsModule::DrawInWorld(IDirect3DDevice9* device)
 {
     if (GW::Map::GetInstanceType() != GW::Constants::InstanceType::Explorable) {
         beacons.clear();
+        pending_agent_ids.clear();
         return;
     }
-    if (beacons_dirty) {
-        last_scan_tick = 0;
-        beacons_dirty = false;
+    if (GW::Map::GetIsMapLoaded() && !GW::UI::IsLoadingScreenShown()) {
+        if (pending_full_scan && GW::Agents::GetAgentArray()) {
+            ScanItems();
+            pending_full_scan = false;
+        }
+        for (auto it = pending_agent_ids.begin(); it != pending_agent_ids.end();) {
+            const auto* agent = GW::Agents::GetAgentByID(*it);
+            const auto* agent_item = agent ? agent->GetAsAgentItem() : nullptr;
+            const auto* item = agent_item ? GW::Items::GetItemById(agent_item->item_id) : nullptr;
+            if (item) ProcessItemAgent(agent_item, item);
+            if (agent && (!agent_item || item))
+                it = pending_agent_ids.erase(it);
+            else
+                ++it;
+        }
     }
-
-    const auto now = GetTickCount64();
-    if (now - last_scan_tick >= kScanIntervalMs) {
-        last_scan_tick = now;
-        ScanItems();
-    }
+    const auto now = TIMER_INIT();
+    RefreshBeacons();
     if (beacons.empty()) return;
 
     if (!ring_texture_requested) {
@@ -441,11 +514,11 @@ void LootBeaconsModule::DrawInWorld(IDirect3DDevice9* device)
     }
 
     const auto n_planes = TerrainDrape::PathingPlaneCount();
-    const float t_seconds = static_cast<float>(now % 3600000) / 1000.f;
-
     // One shared timer for every beacon - a single global interval, not per-beacon - so the rings' radii
     // are a single value per frame, not per-vertex data. The beam doesn't pulse at all, just the rings.
-    const float cycle = t_seconds * (DirectX::XM_PIDIV2 / kPulseInterval);
+    // Wrapping on the full loop (4 x kPulseInterval) keeps the float small without a visible phase jump.
+    constexpr auto period_ms = static_cast<clock_t>(4 * kPulseInterval * CLOCKS_PER_SEC);
+    const float cycle = static_cast<float>(now % period_ms) * (DirectX::XM_2PI / period_ms);
     const float osc01 = 0.5f - 0.5f * std::cos(cycle);
     const float true_radius = kRingDiameter * 0.5f;
     const float r_min = std::max(1.f, true_radius - kRingSpacing);
@@ -496,8 +569,7 @@ void LootBeaconsModule::DrawInWorld(IDirect3DDevice9* device)
     IDirect3DTexture9* ring_tex = ring_tex_pp ? *ring_tex_pp : nullptr;
     if (!ring_scratch.empty() && ring_tex && EnsureRingShaders(device)) {
         const D3DStateGuard state_guard(device);
-        if (device->SetVertexShader(ring_vs) == D3D_OK && device->SetPixelShader(ring_ps) == D3D_OK && device->SetVertexDeclaration(ring_decl) == D3D_OK &&
-            GameWorldCompositor::SetWorldViewProj(device)) {
+        if (device->SetVertexShader(ring_vs) == D3D_OK && device->SetPixelShader(ring_ps) == D3D_OK && device->SetVertexDeclaration(ring_decl) == D3D_OK && GameWorldCompositor::SetWorldViewProj(device)) {
             // Static depth keeps walls/props occluding overlays; agents draw later in GW's pass.
             GameWorldCompositor::SetWorldRenderStates(device, true);
             constexpr float slope_bias = -1.5f;
@@ -536,6 +608,15 @@ void LootBeaconsModule::Initialize()
 {
     ToolboxModule::Initialize();
     RegisterSettings(this);
+    pending_full_scan = true;
+    const GW::UI::UIMessage ui_messages[] = {
+        GW::UI::UIMessage::kShowAgentNameTag,
+        GW::UI::UIMessage::kHideAgentNameTag,
+        GW::UI::UIMessage::kMapLoaded,
+    };
+    for (const auto message_id : ui_messages) {
+        GW::UI::RegisterUIMessageCallback(&agent_ui_message_entry, message_id, OnPostUIMessage, 0x4000);
+    }
     if (!compositor_token) compositor_token = GameWorldCompositor::RegisterDraw(&LootBeaconsModule::DrawInWorld);
 }
 
@@ -545,14 +626,21 @@ void LootBeaconsModule::SignalTerminate()
         GameWorldCompositor::UnregisterDraw(compositor_token);
         compositor_token = 0;
     }
+    GW::UI::RemoveUIMessageCallback(&agent_ui_message_entry);
     beacons.clear();
-    decoded_item_names.clear();
+    pending_agent_ids.clear();
+    pending_full_scan = false;
 }
 
 void LootBeaconsModule::LoadSettings(SettingsDoc& doc, ToolboxIni* legacy)
 {
     ToolboxModule::LoadSettings(doc, legacy);
+    std::vector<LegacyNameBeaconRarity> legacy_rarities;
+    doc.Get(Name(), VAR_NAME(name_beacons), legacy_rarities);
     doc.Get(Name(), VAR_NAME(name_beacons), name_beacons);
+    for (size_t i = 0; i < std::min(name_beacons.size(), legacy_rarities.size()); ++i) {
+        if (legacy_rarities[i].rarity != GW::Constants::Rarity::Unknown) name_beacons[i].rarities = 1u << static_cast<uint32_t>(legacy_rarities[i].rarity);
+    }
     beacons_dirty = true;
     name_beacons_dirty = true;
 }
@@ -566,28 +654,38 @@ void LootBeaconsModule::SaveSettings(SettingsDoc& doc)
 void LootBeaconsModule::DrawSettingsInternal()
 {
     const auto red = ImGui::ColorConvertU32ToFloat4(Colors::Red());
-    if (!GameWorldCompositor::IsActive())
-        ImGui::TextColored(red, GameWorldCompositor::HasFailed() ? "In-world compositor FAILED to install." : "In-world compositor: not installed yet.");
+    if (GameWorldCompositor::HasFailed())
+        ImGui::TextColored(red, "In-world compositor FAILED to install.");
+    else if (GameWorldCompositor::IsActive())
+        ImGui::TextColored(ImGui::ColorConvertU32ToFloat4(Colors::Green()), "In-world compositor active.");
+    else
+        ImGui::TextDisabled("In-world compositor: not installed yet.");
 
     ImGui::TextUnformatted("Beacon by gold value");
-    ImGui::ShowHelp("Any drop whose trader price (Kamadan, or presearing.com's price sheet while pre-searing) meets a threshold gets a beacon,\nregardless of rarity - catches ectos, gemstones, dyes and other white-rarity valuables.\nAn item that clears both thresholds uses the higher tier's colour.");
+    ImGui::ShowHelp(
+        "Any drop whose trader price (Kamadan, or presearing.com's price sheet while pre-searing) meets a threshold gets a beacon,\nregardless of rarity - catches ectos, gemstones, dyes and other white-rarity valuables.\nAn item that clears both thresholds uses the higher tier's colour."
+    );
     for (auto* value : {&value_low, &value_high}) {
         ImGui::PushID(value->label);
-        if (ImGui::Checkbox("##enabled", &value->enabled)) beacons_dirty = true;
+        bool changed = ImGui::Checkbox("##enabled", &value->enabled);
         ImGui::SameLine();
         ImGui::SetNextItemWidth(100.f);
-        ImGui::DragInt("##threshold", &value->threshold, 50.f, 0, 1000000);
+        changed |= ImGui::DragInt("##threshold", &value->threshold, 50.f, 0, 1000000);
         ImGui::SameLine(180.f);
-        Colors::DrawSettingHueWheel("##color", &value->color);
+        changed |= Colors::DrawSettingHueWheel("##color", &value->color);
         ImGui::PopID();
+        if (changed) beacons_dirty = true;
     }
     ImGui::Separator();
-    ImGui::TextUnformatted("Beacon by item name");
-    ImGui::ShowHelp("Any drop whose name contains the text gets a beacon in the colour next to it, whatever its rarity or value.\n"
-                    "Matching ignores case and uses the item name as it's shown in-game, e.g. \"scroll\" or \"glob of ectoplasm\".\n"
-                    "Text wrapped in slashes is a regular expression instead, e.g. /^Superb Charr Carving$/ - add flags after\n"
-                    "the closing slash as in the chat filter (I turns case sensitivity back on).\n"
-                    "Name rules are checked first; the first matching rule in this list wins.");
+    ImGui::TextUnformatted("Custom item beacons");
+    ImGui::ShowHelp(
+        "Any drop whose name contains the text gets a beacon in its rarity colour by default, whatever its value.\n"
+        "Matching ignores case and uses the item name as it's shown in-game, e.g. \"scroll\" or \"glob of ectoplasm\".\n"
+        "Text wrapped in slashes is a regular expression instead, e.g. /^Superb Charr Carving$/ - add flags after\n"
+        "the closing slash as in the chat filter (I turns case sensitivity back on).\n"
+        "Select the rarities to match (none disables the rule). Use the colour picker to override the default colour;\n"
+        "transparent uses the default. Name rules are checked first; the first matching rule in this list wins."
+    );
     if (name_beacons_dirty) CompileNameBeacons();
     for (size_t i = 0; i < name_beacons.size(); i++) {
         auto& name_beacon = name_beacons[i];
@@ -597,7 +695,11 @@ void LootBeaconsModule::DrawSettingsInternal()
         ImGui::SetNextItemWidth(160.f);
         changed |= ImGui::InputText("##match", name_beacon.match, 64);
         ImGui::SameLine(240.f);
-        changed |= Colors::DrawSettingHueWheel("##color", &name_beacon.color.value);
+        changed |= Colors::DrawSettingHueWheel("##color", &name_beacon.color.value, ImGuiColorEditFlags_NoInputs | ImGuiColorEditFlags_AlphaBar);
+        ImGui::SameLine();
+        constexpr const char* rarity_names[] = {"White", "Blue", "Purple", "Gold", "Green"};
+        ImGui::SetNextItemWidth(230.f);
+        changed |= ImGui::MultiSelectCombo("##rarities", &name_beacon.rarities, rarity_names);
         ImGui::SameLine();
         const bool remove = ImGui::Button("x##delete");
         if (ImGui::IsItemHovered()) ImGui::SetTooltip("Delete");
@@ -617,7 +719,7 @@ void LootBeaconsModule::DrawSettingsInternal()
             break;
         }
     }
-    if (ImGui::Button("Add item name")) {
+    if (ImGui::Button("Add item beacon")) {
         name_beacons.emplace_back();
         beacons_dirty = true;
         name_beacons_dirty = true;

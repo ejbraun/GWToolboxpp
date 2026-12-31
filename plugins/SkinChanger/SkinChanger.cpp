@@ -755,7 +755,7 @@ void SkinChanger::SaveSettings(SettingsDoc&)
     SaveSetting(VAR_NAME(minipetTransmogs), transmogsToSave);
 
     if (SavePluginSettings() && (!itemChanges.empty() || !minipetTransmogs.empty())) {
-        BackupManager::getInstance().save(TextUtils::StringToWString(Name()), file);
+        BackupManager::getInstance().save(TextUtils::StringToWString(Name()), plugin_doc);
     }
 }
 

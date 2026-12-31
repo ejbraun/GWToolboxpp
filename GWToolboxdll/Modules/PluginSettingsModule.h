@@ -3,10 +3,11 @@
 #include <ToolboxWindow.h>
 #include <Modules/Resources.h>
 #include <Utils/PluginSetting.h>
+#include <Utils/ExtendedSettings.h>
 
 bool WasEnabledInDBBox(const char* feature);
 
-// Keep the per-feature files shared across profiles until the plugin settings migration.
+// Merged features are shared across profiles. Backups still use the legacy plugin directory.
 template <typename Feature, typename Base = ToolboxWindow>
 class PluginSettingsModule : public Base {
 public:
@@ -21,9 +22,7 @@ public:
         const auto folder = Resources::GetPath(L"plugins");
         Resources::EnsureFolderExists(folder);
         file = folder / (std::string(this->Name()) + ".json");
-        loaded = plugin_doc.LoadFile(file);
-        legacy_file.Reset();
-        legacy_file.LoadIfExists(folder / (std::string(this->Name()) + ".ini"));
+        loaded = ExtendedSettings::Load(folder, this->Name(), plugin_doc, legacy_file);
         Base::LoadSettings(plugin_doc, &legacy_file);
         if constexpr (std::is_base_of_v<ToolboxWindow, Base>) {
             LoadSetting("show_title", this->show_titlebar);
@@ -43,7 +42,7 @@ protected:
         if constexpr (std::is_base_of_v<ToolboxWindow, Base>) {
             SaveSetting("show_title", this->show_titlebar);
         }
-        return plugin_doc.SaveFile(file);
+        return ExtendedSettings::Save(this->Name(), plugin_doc);
     }
 
     template <typename T>

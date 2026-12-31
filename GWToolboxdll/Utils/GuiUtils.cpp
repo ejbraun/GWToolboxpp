@@ -120,10 +120,37 @@ namespace GuiUtils {
         return confirmed;
     }
 
+    bool MultiSelectCombo(const char* label, std::vector<std::string>& selected, std::span<const char* const> options, const char* empty_preview)
+    {
+        std::string preview;
+        for (const auto& name : selected) {
+            if (!preview.empty()) preview += ", ";
+            preview += name;
+        }
+        bool changed = false;
+        if (ImGui::BeginCombo(label, preview.empty() ? empty_preview : preview.c_str())) {
+            for (const char* option : options) {
+                const auto found = std::ranges::find(selected, option);
+                bool is_selected = found != selected.end();
+                if (ImGui::Checkbox(option, &is_selected)) {
+                    changed = true;
+                    if (is_selected) {
+                        selected.emplace_back(option);
+                    }
+                    else {
+                        selected.erase(found);
+                    }
+                }
+            }
+            ImGui::EndCombo();
+        }
+        return changed;
+    }
+
     bool IconButton(const char* label, GwButtonIcon icon, const ImVec2& size, const ImGuiButtonFlags flags)
     {
         if (icon == GwButtonIcon::ChatIcon) {
-            IDirect3DTexture9** tex = GwDatModule::LoadTextureFromFileId(GW_BUTTON_ICONS_FILE_ID);
+            GwTexture tex = GwDatModule::LoadTextureFromFileId(GW_BUTTON_ICONS_FILE_ID);
             if (!tex || !*tex) return false;
 
             static constexpr float SPRITE_W = 64.f;
@@ -138,7 +165,7 @@ namespace GuiUtils {
             return ImGui::CompositeIconButton(label, &tex_id, 1, size, flags, ICON_SIZE, uv0, uv1);
         }
 
-        IDirect3DTexture9** tex = GwDatModule::LoadTextureFromFileId(TEMPLATE_ICONS_FILE_ID);
+        GwTexture tex = GwDatModule::LoadTextureFromFileId(TEMPLATE_ICONS_FILE_ID);
         if (!tex || !*tex) return false;
 
         static constexpr float SPRITE_W = 128.f;
@@ -297,9 +324,22 @@ namespace GuiUtils {
         });
     }
 
-    std::string SanitizeWikiUrl(std::string s)
+    std::string SanitizeWikiUrl(const std::string s)
     {
-        return TextUtils::ctre_regex_replace<R"([\s_]*\[.*?\][\s_]*)", "">(s);
+        const auto is_padding = [](const char c) { return c == '_' || std::isspace(static_cast<unsigned char>(c)); };
+        std::string sanitized;
+        size_t kept_from = 0;
+        for (auto open = s.find('['); open != std::string::npos; open = s.find('[', kept_from)) {
+            const auto close = s.find(']', open + 1);
+            if (close == std::string::npos) break;
+            auto start = open;
+            while (start > kept_from && is_padding(s[start - 1])) start--;
+            auto end = close + 1;
+            while (end < s.size() && is_padding(s[end])) end++;
+            sanitized.append(s, kept_from, start - kept_from);
+            kept_from = end;
+        }
+        return sanitized.append(s, kept_from);
     }
 
     void OpenWiki(const std::wstring& url_path)
@@ -345,14 +385,12 @@ namespace GuiUtils {
         std::string token;
 
         while (iss >> token) {  // Read each space-separated number
-            try {
-                int key = std::stoi(token);  // Convert to int
-                if (key >= 0 && key < 256) { // Ensure valid range
-                    key_combo.set(key);
-                }
-            }
-            catch (...) {
-                // Handle conversion errors (e.g., if str contains invalid characters)
+            // std::stoi's rules: a leading number counts even with text after it; anything else is skipped.
+            char* end;
+            errno = 0;
+            const auto key = strtol(token.c_str(), &end, 10);
+            if (end != token.c_str() && errno != ERANGE && key >= 0 && key < 256) {
+                key_combo.set(key);
             }
         }
     }
@@ -371,6 +409,28 @@ namespace GuiUtils {
         }
 
         out_str = oss.str();
+    }
+
+    bool LineWidthInput(const char* id, ShapeGeometry::LineWidth& width)
+    {
+        ImGui::PushID(id);
+        const bool value_changed = ImGui::DragFloat("##width", &width.value, 0.1f, 0.1f, 1000.f, width.in_gwinches ? "%.0f gwinches" : "%.1f px");
+        bool unit_changed = false;
+        ImGui::SameLine();
+        ImGui::SetNextItemWidth(ImGui::CalcTextSize("gwinches").x + ImGui::GetStyle().FramePadding.x * 4.f + ImGui::GetFrameHeight());
+        if (ImGui::BeginCombo("##unit", width.in_gwinches ? "gwinches" : "pixels")) {
+            if (ImGui::Selectable("gwinches", width.in_gwinches)) {
+                width.in_gwinches = true;
+                unit_changed = true;
+            }
+            if (ImGui::Selectable("pixels", !width.in_gwinches)) {
+                width.in_gwinches = false;
+                unit_changed = true;
+            }
+            ImGui::EndCombo();
+        }
+        ImGui::PopID();
+        return value_changed || unit_changed;
     }
 
     size_t IniToArray(const std::string& in, std::wstring& out)
@@ -482,5 +542,4 @@ namespace GuiUtils {
         }
         return true;
     }
-
 }

@@ -1,5 +1,7 @@
 #pragma once
 
+#include <Utils/GwTexture.h>
+
 #include <GWCA/Constants/Constants.h>
 
 #include <Modules/HallOfMonumentsModule.h>
@@ -21,8 +23,7 @@ namespace Missions {
         GW::Constants::QuestID zm_quest;
 
         uint8_t mission_state = 0;
-        // Array of placeholder pointers; the actual IDirect3DTexture9* is loaded from dx9
-        IDirect3DTexture9** icons[4] = { nullptr };
+        GwTexture icons[4] = { nullptr };
         bool icons_loaded = false;
         ImVec2 icon_uv_offset[2] = { { .0f,.0f },{0.f,0.f} };
 

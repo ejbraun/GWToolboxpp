@@ -62,7 +62,7 @@ namespace {
     constexpr uint32_t COST_PER_CONNECTION_MAX_MS = 60 * 1000;
     static const char* months[] = {"Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"};
     using easywsclient::WebSocket;
-    constexpr glz::opts json_opts{.error_on_unknown_keys = false};
+    constexpr SizeOptimisedJson json_opts{{.error_on_unknown_keys = false}};
 
     constexpr char ws_host_kmd[] = "wss://kamadan.gwtoolbox.com";
     constexpr char https_host_kmd[] = "https://kamadan.gwtoolbox.com";
@@ -136,11 +136,11 @@ namespace {
         if (raw.empty()) return 0ull;
         if (raw.front() == '"') {
             std::string parsed;
-            if (glz::read_json(parsed, raw)) return 0ull;
+            if (glz::read<SizeOptimisedJson{}>(parsed, raw)) return 0ull;
             return strtoull(parsed.c_str(), nullptr, 10);
         }
         double n = 0.0;
-        if (glz::read_json(n, raw)) return 0ull;
+        if (glz::read<SizeOptimisedJson{}>(n, raw)) return 0ull;
         return static_cast<uint64_t>(n);
     }
 
@@ -357,7 +357,7 @@ void TradeWindow::fetch()
 
         const tradechat_api::SearchRequest request{.query = pending_query_string};
         pending_query_sent = clock();
-        ws_window->send(glz::write_json(request).value_or(std::string{}));
+        ws_window->send(glz::write<SizeOptimisedJson{}>(request).value_or(std::string{}));
     }
 
     ws_window->dispatch([this](const std::string& data) {
@@ -366,9 +366,12 @@ void TradeWindow::fetch()
             Log::Log("ERROR: Failed to parse res JSON from response in ws_window->dispatch\n");
             return;
         }
+        auto message_color = GW::Chat::Color{};
+        GW::Chat::GetChannelColors(GW::Chat::Channel::CHANNEL_TRADE, nullptr, &message_color);
+        message_color &= 0x00ffffff;
         if (!res.query.empty()) {
             if (res.query != pending_query_string) {
-                return; // Different query has been made since this search.
+                return;
             }
             pending_query_string.clear();
             messages.clear();
@@ -387,14 +390,14 @@ void TradeWindow::fetch()
                 if (print_search_results && i < 12) {
                     std::wstring name_ws = TextUtils::StringToWString(msg.name);
                     if (ChatFilter::IsSenderBlocked(name_ws)) {
-                        continue; // Skip search results from blocked players
+                        continue;
                     }
                     std::wstring msg_ws = TextUtils::StringToWString(msg.message);
                     time_t ts = msg.timestamp;
                     tm* local_tm = localtime(&ts);
                     if (local_tm) {
                         wchar_t buf[512];
-                        swprintf(buf, 512, L"<a=1>%s</a> @ %S %d, %02d:%02d: <c=#f96677><quote>%s", name_ws.c_str(), months[local_tm->tm_mon], local_tm->tm_mday, local_tm->tm_hour, local_tm->tm_min, msg_ws.c_str());
+                        swprintf(buf, 512, L"<a=1>%ls</a> @ %hs %d, %02d:%02d: <c=#%06X><quote>%ls", name_ws.c_str(), months[local_tm->tm_mon], local_tm->tm_mday, local_tm->tm_hour, local_tm->tm_min, message_color, msg_ws.c_str());
                         WriteChat(GW::Chat::Channel::CHANNEL_TRADE, buf,nullptr,true);
                     }
                 }
@@ -405,7 +408,7 @@ void TradeWindow::fetch()
         Message msg;
         const tradechat_api::RawMessage raw{.s = res.s, .m = res.m, .t = res.t};
         if (!fill_message(raw, &msg)) {
-            return; // Not valid message object
+            return;
         }
         bool add_to_window = searched_words.empty();
         if (!add_to_window) {
@@ -429,9 +432,9 @@ void TradeWindow::fetch()
         if (print_message) {
             std::wstring name_ws = TextUtils::StringToWString(msg.name);
             if (FriendListWindow::GetIsPlayerIgnored(name_ws) || ChatFilter::IsSenderBlocked(name_ws)) {
-                return; // Skip messages from ignored or blocked players
+                return;
             }
-            std::wstring msg_ws = std::format(L"<c=#f96677><quote>{}",TextUtils::StringToWString(msg.message));
+            std::wstring msg_ws = std::format(L"<c=#{:06X}><quote>{}", message_color, TextUtils::StringToWString(msg.message));
             external_trade_message = true;
             WriteChat(GW::Chat::Channel::CHANNEL_TRADE, msg_ws.c_str(),name_ws.c_str());
             external_trade_message = false;

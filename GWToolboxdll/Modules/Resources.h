@@ -1,5 +1,7 @@
 #pragma once
 
+#include <Utils/GwTexture.h>
+
 #include <ToolboxModule.h>
 
 namespace GuiUtils {
@@ -7,9 +9,11 @@ namespace GuiUtils {
 }
 namespace GW {
     struct Item;
+    struct DyeInfo;
     enum Region : uint32_t;
     namespace Constants {
         enum class Profession : uint32_t;
+        enum class Campaign : uint32_t;
         enum class MapID : uint32_t;
         enum class SkillID : uint32_t;
         enum class Language;
@@ -83,7 +87,7 @@ public:
     using AsyncLoadMbCallback = std::function<void(bool success, const std::string& response, void* context)>;
 
     // Load from file to D3DTexture, runs callback on completion
-    static void LoadTexture(IDirect3DTexture9** texture, const std::filesystem::path& path_to_file, AsyncLoadCallback callback = nullptr);
+    static void LoadTexture(IDirect3DTexture9** texture, const std::filesystem::path& path_to_file, AsyncLoadCallback callback = nullptr, bool preserve_file = false);
     // Load from compiled resource id to D3DTexture, runs callback on completion
     static void LoadTexture(IDirect3DTexture9** texture, WORD id, AsyncLoadCallback callback = nullptr);
     // Load from file to D3DTexture, fallback to resource id, runs callback on completion
@@ -92,20 +96,21 @@ public:
     static void LoadTexture(IDirect3DTexture9** texture, const std::filesystem::path& path_to_file, const std::string& url, AsyncLoadCallback callback = nullptr);
 
     // Guaranteed to return a pointer, but reference will be null until the texture has been loaded
-    static IDirect3DTexture9** GetProfessionIcon(GW::Constants::Profession p);
+    static GwTexture GetProfessionIcon(GW::Constants::Profession p);
     static bool GetTextureSize(IDirect3DTexture9* texture, ImVec2* out);
     // Guaranteed to return a pointer, but reference will be null until the texture has been loaded
     static IDirect3DTexture9** GetDamagetypeImage(std::string dmg_type);
     // Fetches skill image from gw dat via file_id
-    static IDirect3DTexture9** GetSkillImage(GW::Constants::SkillID skill_id);
-    static IDirect3DTexture9** GetSkillHiResImage(GW::Constants::SkillID skill_id);
+    static GwTexture GetSkillImage(GW::Constants::SkillID skill_id);
+    static GwTexture GetSkillHiResImage(GW::Constants::SkillID skill_id);
     static IDirect3DTexture9** GetSkillImageFromGWW(GW::Constants::SkillID skill_id);
 
     static GuiUtils::EncString* GetSkillName(const GW::Constants::SkillID skill_id);
 
-    static IDirect3DTexture9** GetItemImage(GW::Item* item);
-    static IDirect3DTexture9** GetItemImage(uint32_t model_file_id, uint32_t interaction, uint32_t dyes, bool is_female, bool* failed_out = nullptr);
-    static IDirect3DTexture9** GetItemImage(const std::wstring& item_name);
+    static GwTexture GetItemImage(GW::Item* item);
+    static GwTexture GetItemImage(uint32_t model_file_id, uint32_t interaction, uint32_t dyes, bool is_female, bool* failed_out = nullptr);
+    static GwTexture GetItemImage(uint32_t model_file_id, uint32_t interaction, const GW::DyeInfo& dye, bool is_female, bool* failed_out = nullptr);
+    static GwTexture GetItemImage(const std::wstring& item_name);
     static bool SaveTextureToFile(IDirect3DTexture9* texture, const std::filesystem::path& file_path);
     static bool SaveBackbufferRectToFile(IDirect3DDevice9* device, const RECT* region, const std::filesystem::path& file_path);
     static IDirect3DTexture9** GetGuildWarsWikiImage(const char* filename, size_t width = 0, bool urlencode_filename = true);
@@ -113,10 +118,12 @@ public:
     static std::filesystem::path GetExePath();
 
     // Guaranteed to return a pointer, but may not yet be decoded.
+    static GuiUtils::EncString* GetCampaignName(GW::Constants::Campaign campaign);
     static GuiUtils::EncString* GetMapName(GW::Constants::MapID map_id);
 
     // Guaranteed to return a pointer, but may not yet be decoded.
     static GuiUtils::EncString* GetHeroName(GW::Constants::HeroID hero_id);
+    static GW::Constants::Profession GetHeroProfession(GW::Constants::HeroID hero_id);
 
     // Guaranteed to return a pointer, but may not yet be decoded. Does the region->name lookup.
     static GuiUtils::EncString* GetRegionName(GW::Region region);
@@ -166,7 +173,7 @@ public:
 private:
     static void Cleanup();
     // Assign IDirect3DTexture9* from file
-    static HRESULT TryCreateTexture(IDirect3DDevice9* device, const std::filesystem::path& path_to_file, IDirect3DTexture9** texture, std::wstring& error);
+    static HRESULT TryCreateTexture(IDirect3DDevice9* device, const std::filesystem::path& path_to_file, IDirect3DTexture9** texture, std::wstring& error, bool preserve_file);
     // Assign IDirect3DTexture9* from resource
     static HRESULT TryCreateTexture(IDirect3DDevice9* pDevice, HMODULE hSrcModule, LPCSTR pSrcResource, IDirect3DTexture9** texture, std::wstring& error);
 

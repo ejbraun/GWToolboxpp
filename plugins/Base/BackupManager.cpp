@@ -1,4 +1,5 @@
 #include <BackupManager.h>
+#include <Utils/SettingsDoc.h>
 
 #include <filesystem>
 #include <fstream>
@@ -51,17 +52,11 @@ void BackupManager::initialize(std::wstring_view pluginFolderPath)
     std::filesystem::create_directory(basePath);
 }
 
-void BackupManager::save(std::wstring_view pluginName, std::filesystem::path contentPath) 
+void BackupManager::save(std::wstring_view pluginName, const SettingsDoc& settings)
 {
     const auto pluginBackupFolder = basePath / pluginName;
     std::filesystem::create_directory(pluginBackupFolder);
 
-    if (backupCount(pluginName) >= maxBackupsPerPlugin) {
-        const auto oldestEntry = getOldestEntry(pluginBackupFolder);
-        if (oldestEntry.wstring().ends_with(L".txt")) 
-            std::filesystem::remove(oldestEntry);
-    }
-    
     const auto filePath = [&] {
         int backupIndex = 0;
         while (true) 
@@ -71,7 +66,12 @@ void BackupManager::save(std::wstring_view pluginName, std::filesystem::path con
         }
     }();
     
-    std::filesystem::copy(contentPath, filePath);
+    if (!settings.SaveFile(filePath)) return;
+    if (backupCount(pluginName) > maxBackupsPerPlugin) {
+        const auto oldestEntry = getOldestEntry(pluginBackupFolder);
+        if (oldestEntry.wstring().ends_with(L".txt"))
+            std::filesystem::remove(oldestEntry);
+    }
 }
 
 int BackupManager::backupCount(std::wstring_view pluginName)

@@ -12,6 +12,9 @@
 #include <ScriptVariables.h>
 
 #include <BackupManager.h>
+#ifdef GWToolboxdll_EXPORTS
+#include <Utils/ExtendedSettings.h>
+#endif
 #include <PluginUtils.h>
 #include <Utils/FilePersistence.h>
 
@@ -1031,10 +1034,16 @@ void SpeedrunScriptingTools::LoadSettings(const wchar_t* folder)
     catch (const std::filesystem::filesystem_error& error) {
         logMessage(std::format("SST backups are unavailable: {}", error.what()), Name());
     }
-    const auto jsonPath = GetSettingFile(folder);
-    const auto legacyPath = GetLegacySettingFile(folder);
     SettingsDoc stagedSettings;
     ToolboxIni stagedLegacy;
+#ifdef GWToolboxdll_EXPORTS
+    if (!ExtendedSettings::Load(folder, Name(), stagedSettings, stagedLegacy)) {
+        reportSettingsError("Unable to read SST settings in GWTBExtended.json.");
+        return;
+    }
+#else
+    const auto jsonPath = GetSettingFile(folder);
+    const auto legacyPath = GetLegacySettingFile(folder);
     {
         const FilePersistence::ScopedConfigLock configLock;
         if (!configLock.Acquired()) {
@@ -1058,6 +1067,7 @@ void SpeedrunScriptingTools::LoadSettings(const wchar_t* folder)
             return;
         }
     }
+#endif
     if (!loadFromSettingsDoc(stagedSettings, stagedLegacy)) return;
     settings = std::move(stagedSettings);
     legacy_ini = std::move(stagedLegacy);
@@ -1094,7 +1104,7 @@ bool SpeedrunScriptingTools::loadFromBackup(const std::filesystem::path& path)
     return loadFromIniFile(backup);
 }
 
-void SpeedrunScriptingTools::SaveSettings(const wchar_t* folder)
+void SpeedrunScriptingTools::SaveSettings([[maybe_unused]] const wchar_t* folder)
 {
     if (!settingsLoaded || !settingsLoadError.empty()) return;
     const FilePersistence::ScopedConfigLock configLock;
@@ -1131,13 +1141,18 @@ void SpeedrunScriptingTools::SaveSettings(const wchar_t* folder)
     }
 
     SaveUISettings();
-    if (!settings.SaveFile(GetSettingFile(folder))) {
+#ifdef GWToolboxdll_EXPORTS
+    const auto saved = ExtendedSettings::Save(Name(), settings);
+#else
+    const auto saved = settings.SaveFile(GetSettingFile(folder));
+#endif
+    if (!saved) {
         logMessage("Unable to save SST settings; the previous file and backups were kept.", Name());
         return;
     }
     try {
         if (!m_scripts.empty() || !m_groups.empty()) {
-            BackupManager::getInstance().save(PluginUtils::StringToWString(Name()), GetSettingFile(folder));
+            BackupManager::getInstance().save(PluginUtils::StringToWString(Name()), settings);
         }
     }
     catch (const std::filesystem::filesystem_error& error) {

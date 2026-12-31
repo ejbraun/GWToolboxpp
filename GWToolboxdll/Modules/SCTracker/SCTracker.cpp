@@ -1,8 +1,8 @@
 #include "SCTracker.h"
-#include "PluginVersion.generated.h" // kPluginVersion - see cmake/gwtoolboxdll_plugins.cmake
-// CI: rebuild to exercise the GCS plugin-publish path now that GCP_SA_KEY / GCP_PLUGIN_BUCKET are set.
+#include "PluginVersion.generated.h" // kPluginVersion - see GWToolboxdll/CMakeLists.txt
+// CI publishes the integration with Toolbox to the existing GCS bucket.
 
-#include <Path.h> // Core: PathGetDocumentsPath / PathGetComputerName
+#include <Modules/Resources.h>
 
 #include <GWCA/Constants/AgentIDs.h>
 #include <GWCA/Constants/Constants.h>
@@ -428,12 +428,7 @@ namespace {
 
     std::filesystem::path GetRunsFolder()
     {
-        std::filesystem::path computer_name;
-        std::filesystem::path docs;
-        if (!PathGetComputerName(computer_name) || !PathGetDocumentsPath(docs, L"GWToolboxpp")) {
-            return {};
-        }
-        return docs / computer_name / L"runs";
+        return Resources::GetPath(L"runs");
     }
 
     // Own log file, separate from GWToolboxdll's log.txt (which plugins can't write to - it's not part
@@ -637,12 +632,6 @@ namespace {
     constexpr wchar_t kResignedPrefix[] = L"\x7BFF\xC9C4\xAEAA\x1B9B\x107";
 }
 
-DLLAPI ToolboxPlugin* ToolboxPluginInstance()
-{
-    static SCTracker instance;
-    return &instance;
-}
-
 void SCTracker::Initialize(ImGuiContext* ctx, const ImGuiAllocFns allocator_fns, const HMODULE toolbox_dll)
 {
     ToolboxPlugin::Initialize(ctx, allocator_fns, toolbox_dll);
@@ -727,8 +716,9 @@ void SCTracker::Initialize(ImGuiContext* ctx, const ImGuiAllocFns allocator_fns,
         0x8000);
 }
 
-void SCTracker::Terminate()
+void SCTracker::SignalTerminate()
 {
+    stopping = true;
     GW::UI::RemoveUIMessageCallback(&WriteToChatLog_HookEntry, GW::UI::UIMessage::kWriteToChatLog);
     GW::StoC::RemoveCallback<GW::Packet::StoC::ItemUpdateOwner>(&ItemUpdateOwner_HookEntry);
     GW::StoC::RemoveCallback<GW::Packet::StoC::ItemGeneral>(&ItemGeneral_HookEntry);
@@ -741,7 +731,7 @@ void SCTracker::Terminate()
     GW::StoC::RemoveCallback<GW::Packet::StoC::PartyDefeated>(&PartyDefeated_HookEntry);
     GW::StoC::RemoveCallback<GW::Packet::StoC::GameSrvTransfer>(&GameSrvTransfer_HookEntry);
     GW::StoC::RemoveCallback<GW::Packet::StoC::InstanceLoadInfo>(&InstanceLoadInfo_HookEntry);
-    ToolboxPlugin::Terminate();
+    ToolboxPlugin::SignalTerminate();
 }
 
 void SCTracker::OnInstanceLoadInfo(const uint32_t map_id, const bool is_explorable)
@@ -1043,7 +1033,7 @@ void SCTracker::OnSkillUsed(const uint32_t agent_id, const GW::Constants::SkillI
     auto cache_it = skill_name_cache.find(id);
     if (cache_it == skill_name_cache.end()) {
         const GW::Skill* skill_data = GW::SkillbarMgr::GetSkillConstantData(skill_id);
-        auto enc = std::make_unique<PluginUtils::EncString>(skill_data ? skill_data->name : 0u);
+        auto enc = std::make_unique<GuiUtils::EncString>(skill_data ? skill_data->name : 0u);
         enc->language(GW::Constants::Language::English);
         enc->wstring(); // trigger decode
         cache_it = skill_name_cache.emplace(id, std::move(enc)).first;
@@ -1301,11 +1291,21 @@ void SCTracker::FinalizeRun()
 
 void SCTracker::Update(float)
 {
+    if (stopping) return;
+    // Discard the previous key's response before granting permissions to a new key.
+    if (refresh_permissions && (!permission_request || permission_request->IsCompleted())) {
+        permission_request.reset();
+        refresh_permissions = false;
+        if (!machine_key.empty()) {
+            if (!version_check_request && !latest_known_plugin_version) RequestLatestPluginVersion();
+            RequestReportPermission();
+        }
+    }
     CaptureParty();
     FlushPendingRoleSkills();
     ProcessDungeonRunLifecycle();
     ProcessSync();
-    ProcessPermissionCheck();
+    if (!refresh_permissions) ProcessPermissionCheck();
     ProcessVoteSubmit();
     ProcessVersionCheck();
     ProcessPendingOutdatedNotice();
@@ -1348,8 +1348,7 @@ void SCTracker::RebindPartyAgentsForNewLevel()
 void SCTracker::CaptureParty()
 {
     if (restart_requested) {
-        // Only safe to tear down the previous run's EncStrings once none are still mid-decode -
-        // destroying one while GW::UI::AsyncDecodeStr's callback is still pending is a use-after-free.
+        // Let the previous party's pending names finish before starting the next capture.
         for (const auto& enc : party_member_enc_names) {
             if (enc->IsDecoding()) {
                 return; // let the old capture's decodes finish before starting the new one
@@ -1408,7 +1407,7 @@ void SCTracker::CaptureParty()
         party_member_currently_dead.push_back(false);
         // NB: Player may have left the game, meaning GW::Agents::GetAgentEncName(agent_id) would fail
         // because the agent is gone. Pass enc_name for real players instead.
-        auto enc = std::make_unique<PluginUtils::EncString>();
+        auto enc = std::make_unique<GuiUtils::EncString>();
         enc->reset(enc_name ? enc_name : GW::Agents::GetAgentEncName(agent_id));
         enc->wstring(); // trigger decode
         party_member_enc_names.push_back(std::move(enc));
@@ -1522,7 +1521,7 @@ std::optional<SCTracker::PendingSyncEntry> SCTracker::FindNextPendingEntry()
 
 void SCTracker::ProcessSync()
 {
-    if (machine_key.empty()) {
+    if (machine_key.empty() || refresh_permissions || version_check_request) {
         return; // publishing not configured; local PartyLog_*.json write is still the durable record
     }
     if (plugin_outdated) {
@@ -1721,7 +1720,7 @@ void SCTracker::ProcessSync()
     publish_request->ExecuteAsync();
 }
 
-// Fired once from LoadSettings, right after machine_key loads. can_report_failures defaults false
+// Checked when the machine key loads or changes. can_report_failures defaults false
 // and stays false (the safe default - none of the post-run voting logic runs) unless/until this
 // completes successfully with a true response.
 void SCTracker::RequestReportPermission()
@@ -1990,7 +1989,7 @@ void SCTracker::ProcessPendingOutdatedNotice()
     // PluginModule.cpp) so this shows up as normal, scrollable chat text.
     GW::Chat::WriteChat(GW::Chat::Channel::CHANNEL_GWCA2,
                          L"<c=#FF0000>SCTracker is out of date - syncing and vote reporting are disabled "
-                         "until you redownload from gwsctracker.com/account.</c>",
+                         "until you update Toolbox through GWRLauncher.</c>",
                          L"SCTracker", false);
 }
 
@@ -2144,11 +2143,16 @@ void SCTracker::LoadSettings(const wchar_t* folder)
 {
     ToolboxPlugin::LoadSettings(folder);
     settings_folder = folder;
+    const auto previous_key = machine_key;
+    machine_key.clear();
     LoadSetting("machine_key", machine_key);
     LoadSetting("last_persisted_utc_start", last_persisted_utc_start);
     PluginUtils::StrCopy(machine_key_buf, machine_key.c_str(), sizeof(machine_key_buf));
-    RequestLatestPluginVersion(); // no machine key needed - public endpoint, checked before anything else
-    RequestReportPermission();
+    if (machine_key != previous_key) {
+        can_report_failures = false;
+        ResetVoteState();
+        refresh_permissions = true;
+    }
 }
 
 void SCTracker::SaveSettings(const wchar_t* folder)
@@ -2165,13 +2169,13 @@ void SCTracker::DrawSettings()
         if (latest_known_plugin_version > 0) {
             ImGui::TextColored(ImVec4(1.0f, 0.4f, 0.4f, 1.0f),
                                 "This SCTracker build is out of date (yours: %d, latest: %d). Syncing and "
-                                "vote reporting are disabled until you redownload from gwsctracker.com/account.",
+                                "vote reporting are disabled until you update Toolbox through GWRLauncher.",
                                 kPluginVersion, latest_known_plugin_version);
         }
         else {
             ImGui::TextColored(ImVec4(1.0f, 0.4f, 0.4f, 1.0f),
                                 "This SCTracker build is out of date. Syncing and vote reporting are "
-                                "disabled until you redownload from gwsctracker.com/account.");
+                                "disabled until you update Toolbox through GWRLauncher.");
         }
         ImGui::Separator();
     }
@@ -2191,14 +2195,19 @@ void SCTracker::DrawSettings()
 
     ImGui::Separator();
     ImGui::TextWrapped("Syncs runs to gwsctracker.com. Leave the key blank to log locally only.");
-    if (ImGui::InputText("Machine Key", machine_key_buf, sizeof(machine_key_buf), ImGuiInputTextFlags_Password)) {
+    ImGui::InputText("Machine Key", machine_key_buf, sizeof(machine_key_buf), ImGuiInputTextFlags_Password);
+    if (ImGui::IsItemDeactivatedAfterEdit() && machine_key != machine_key_buf) {
         machine_key = machine_key_buf;
+        can_report_failures = false;
+        ResetVoteState();
+        refresh_permissions = true;
+        SaveSettings(settings_folder.c_str());
     }
 
     ImGui::TextUnformatted("Website:");
     ImGui::SameLine();
     ImGui::TextLinkOpenURL("gwsctracker.com", kBaseUrl);
-    ImGui::TextUnformatted("New to the plugin?");
+    ImGui::TextUnformatted("New to SCTracker?");
     ImGui::SameLine();
     ImGui::TextLinkOpenURL("Sign up", kSignupInviteUrl);
 

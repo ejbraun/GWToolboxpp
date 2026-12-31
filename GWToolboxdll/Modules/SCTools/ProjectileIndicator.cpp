@@ -1,7 +1,7 @@
 #include "ProjectileIndicator.h"
 
 #include <PluginUtils.h>
-#include <Rendering.h>
+#include <Utils/Rendering.h>
 #include <ModelNames.h>
 
 #include <GWCA/Managers/StoCMgr.h>

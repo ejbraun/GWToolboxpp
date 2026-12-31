@@ -18,7 +18,7 @@
 
 #include <io.h>
 #include <enumUtils.h>
-#include <AsyncStringDecoder.h>
+#include <Utils/AsyncStringDecoder.h>
 
 #include <cmath>
 

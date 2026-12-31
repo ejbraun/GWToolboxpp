@@ -1,6 +1,6 @@
-#include <AgentPopTimer/AgentPopTimer.h>
-#include <DeathPenaltyTimer/DeathPenaltyTimer.h>
-#include <HeartbeatPlugin/HeartbeatPlugin.h>
+#include <Widgets/Timers/AgentPopTimer.h>
+#include <Widgets/Timers/DeathPenaltyTimer.h>
+#include <Widgets/Timers/HeartbeatPlugin.h>
 #include "stdafx.h"
 
 #include <GWCA/Constants/Constants.h>

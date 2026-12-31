@@ -1,15 +1,15 @@
 #include <Modules/SCTools.h>
 
 #include <GWToolbox.h>
-#include <ArmorSwap/ArmorSwap.h>
-#include <PartyReorder/PartyReorder.h>
-#include <ProjectileIndicator/ProjectileIndicator.h>
-#include <Slowload/Slowload.h>
-#include <ShadowstepPredictor/ShadowstepPredictor.h>
-#include <SpeedrunScriptingTools/SpeedrunScriptingTools.h>
-#include <TargetDetector/TargetDetector.h>
-#include <AsyncStringDecoder.h>
-#include <Rendering.h>
+#include <Modules/SCTools/ArmorSwap.h>
+#include <Modules/SCTools/PartyReorder.h>
+#include <Modules/SCTools/ProjectileIndicator.h>
+#include <Modules/SCTools/Slowload.h>
+#include <Modules/SCTools/ShadowstepPredictor.h>
+#include <Modules/SCTools/SpeedrunScriptingTools.h>
+#include <Modules/SCTools/TargetDetector.h>
+#include <Utils/AsyncStringDecoder.h>
+#include <Utils/Rendering.h>
 
 struct SCTools::Feature {
     enum class State { Stopped, Running, Stopping };

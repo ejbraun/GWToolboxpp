@@ -26,9 +26,9 @@
 #include <GWCA/Utilities/Scanner.h>
 
 #include <Utils/TextUtils.h>
-#include "AsyncStringDecoder.h"
+#include <Utils/AsyncStringDecoder.h>
 #include <ImGuiAddons.h>
-#include "BackupManager.h"
+#include <Utils/BackupManager.h>
 #include <Logger.h>
 
 #include <atomic>

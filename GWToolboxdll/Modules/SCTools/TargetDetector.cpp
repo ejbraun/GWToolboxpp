@@ -1,7 +1,7 @@
 #include "TargetDetector.h"
 
 #include <PluginUtils.h>
-#include <Rendering.h>
+#include <Utils/Rendering.h>
 
 #include <GWCA/Constants/Constants.h>
 #include <GWCA/Constants/Skills.h>

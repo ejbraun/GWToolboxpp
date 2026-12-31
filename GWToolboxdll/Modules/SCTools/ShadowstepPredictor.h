@@ -4,7 +4,7 @@
 
 #include <GWCA/Constants/Skills.h>
 
-#include <Pathing.h>
+#include <Utils/Pathing.h>
 
 #include <IconsFontAwesome5.h>
 

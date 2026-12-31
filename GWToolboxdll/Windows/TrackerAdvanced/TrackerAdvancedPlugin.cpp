@@ -1,5 +1,9 @@
 #include "TrackerAdvancedPlugin.h"
 
+#include <Logger.h>
+#include <EmbeddedResource.h>
+#include <resource.h>
+
 #include <GWCA/GameEntities/Title.h>
 #include <GWCA/Managers/ChatMgr.h>
 #include <GWCA/Managers/MemoryMgr.h>
@@ -13,6 +17,9 @@
 #include <utility>
 
 namespace {
+    constexpr std::pair<const wchar_t*, int> bundled_profiles[] = {
+        {L"gwammsc.json", IDR_TRACKER_GWAMMSC_JSON}, {L"ldoa.json", IDR_TRACKER_LDOA_JSON}
+    };
     constexpr size_t MaxDiagnostics = 500;
     constexpr uint64_t HotkeyCaptureUiTimeoutMs = 1'000;
 
@@ -107,14 +114,6 @@ namespace {
     }
 }
 
-#ifndef DBBOX_BUILD
-DLLAPI ToolboxPlugin* ToolboxPluginInstance()
-{
-    static TrackerAdvanced::TrackerAdvancedPlugin instance;
-    return &instance;
-}
-#endif
-
 namespace TrackerAdvanced {
     PublishedProfile::PublishedProfile(ProfileDefinition value)
         : definition(std::move(value))
@@ -131,12 +130,6 @@ namespace TrackerAdvanced {
         const HMODULE toolbox_dll)
     {
         ToolboxPlugin::Initialize(context, allocator_fns, toolbox_dll);
-        wchar_t module_path[MAX_PATH]{};
-        const auto length = GetModuleFileNameW(plugin_handle, module_path, _countof(module_path));
-        if (length && length < _countof(module_path)) {
-            bundled_profiles_root_ =
-                std::filesystem::path(module_path).parent_path() / L"TrackerAdvancedProfiles";
-        }
         next_checkpoint_ = std::chrono::steady_clock::now();
         initialized_.store(true);
     }
@@ -448,6 +441,7 @@ namespace TrackerAdvanced {
         }
         checkpoint_seconds_ = std::clamp(checkpoint_seconds_, 1u, 60u);
         data_root_ = std::filesystem::path(folder) / L"TrackerAdvanced";
+        bundled_profiles_root_ = std::filesystem::path(folder) / L"TrackerAdvancedProfiles";
         auto selected = std::filesystem::path(Wide(selected_profile_file_)).filename();
         if (selected.empty()) {
             selected = L"gwammsc.json";
@@ -852,6 +846,11 @@ namespace TrackerAdvanced {
             if (result.key == "profiles-list" || result.key == "profiles-list:refresh") {
                 if (result.Succeeded()) {
                     profile_files_ = std::move(result.files);
+                    for (const auto& profile : bundled_profiles) {
+                        if (std::ranges::none_of(profile_files_, [&](const auto& path) {
+                            return _wcsicmp(path.filename().c_str(), profile.first) == 0;
+                        })) profile_files_.push_back(ProfilesDirectory() / profile.first);
+                    }
                     std::filesystem::path loaded_profile_path;
                     {
                         std::scoped_lock lock(editor_mutex_);
@@ -937,6 +936,19 @@ namespace TrackerAdvanced {
             if (result.key.starts_with("profile:bundle:")) {
                 if (!profile_load_job_ || result.id != *profile_load_job_) {
                     continue;
+                }
+                // Prefer the user's data and legacy profile directory over the embedded defaults.
+                if (result.WasNotFound()) {
+                    const auto found = std::ranges::find_if(bundled_profiles, [&](const auto& profile) {
+                        return _wcsicmp(result.path.filename().c_str(), profile.first) == 0;
+                    });
+                    if (found != std::end(bundled_profiles)) {
+                        const EmbeddedResource embedded(found->second, RT_RCDATA, toolbox_handle);
+                        if (embedded.data() && embedded.size()) {
+                            result.json.assign(static_cast<const char*>(embedded.data()), embedded.size());
+                            result.status = TrackerPersistence::ResultStatus::Succeeded;
+                        }
+                    }
                 }
                 if (result.Succeeded()) {
                     static_cast<void>(LoadProfileData(result));

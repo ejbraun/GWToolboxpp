@@ -1,6 +1,6 @@
 #include "LootNotifier.h"
 
-#include <AsyncStringDecoder.h>
+#include <Utils/AsyncStringDecoder.h>
 #include <Utils/TextUtils.h>
 
 #include <GWCA/GameEntities/Agent.h>

@@ -18,15 +18,20 @@ namespace {
     struct Feature {
         const char* name;
         const char* category;
+        const char* dbbox_id = nullptr;
     };
 
     constexpr Feature party_reorder{"PartyReorder", "PartyReorder"};
+    constexpr Feature external_plugins{"Plugins", "Plugins"};
     constexpr Feature features[] = {
         {"SCTools", "SCTools"}, {"Armor Swap", "ArmorSwap"}, {"ProjectileIndicator", "ProjectileIndicator"},
         {"Slowload", "Slowload"}, {"Shadowstep Predictor", "ShadowstepPredictor"}, {"SpeedrunScriptingTools", "SST"},
         {"TargetDetector", "TargetDetector"}, {"SkinChanger", "SkinChanger"}, {"Dialogs", "Dialogs"},
         {"LootNotifier", "LootNotifier"}, {"AgentPopTimer", "AgentPopTimer"}, {"DeathPenaltyTimer", "DeathPenaltyTimer"},
-        {"Heartbeat Timer", "HeartbeatPlugin"}, party_reorder
+        {"Heartbeat Timer", "HeartbeatPlugin"}, party_reorder, {"SCTracker", "SCTracker"},
+        {"DhuumCalculator", "DhuumCalculator", "DhuumCalculator"}, {"PitsSouls", "PitsSoulsWindow", "PitsSoulsWindow"},
+        {"Tactical Minimap", "TacticalMinimap", "TacticalMinimap"}, {"Tracker Advanced", "TrackerAdvanced", "TrackerAdvanced"},
+        external_plugins
     };
 
     constexpr std::string_view private_sections[] = {"ToS", "Agent Appearance"};
@@ -111,10 +116,38 @@ namespace {
         return true;
     }
 
+    bool ImportNewFeatures(const fs::path& plugins, SettingsDoc& extended, bool& changed)
+    {
+        // Keep old global, profile and INI plugin selections intact for rollback.
+        if (!extended.Has(external_plugins.category, "enabled_plugins")) {
+            extended.Set(external_plugins.category, "enabled_plugins", std::vector<std::string>{});
+            changed = true;
+        }
+        std::optional<SettingsDoc> bundle;
+        std::vector<std::string> enabled;
+        for (const auto& feature : features) {
+            if (extended.HasSection(feature.category)) continue;
+            if (!ImportFeature(plugins, feature, extended)) return false;
+            changed = true;
+            const auto party = std::string_view(feature.category) == party_reorder.category;
+            if (!party && !feature.dbbox_id) continue;
+            if (!bundle) {
+                if (!bundle.emplace().LoadFile(plugins / L"DBBox.json")) return false;
+                bundle->Get("DBBox", "enabled_features", enabled);
+            }
+            if (party && !ImportPartyReorderEnabled(*bundle, extended)) return false;
+            if (feature.dbbox_id) {
+                extended.Set(feature.category, "_initially_enabled", std::ranges::contains(enabled, feature.dbbox_id));
+            }
+        }
+        return true;
+    }
+
     bool Import(const fs::path& root, const SettingsDoc& current, SettingsDoc& extended)
     {
         const auto plugins = root / L"plugins";
         for (const auto& feature : features) {
+            if (std::string_view(feature.category) == party_reorder.category) break;
             if (!ImportFeature(plugins, feature, extended)) return false;
         }
         SettingsDoc bundle;
@@ -132,7 +165,8 @@ namespace {
             extended.Set("SCTools", "enabled_features", enabled);
         }
 
-        if (!ImportPartyReorderEnabled(bundle, extended)) return false;
+        bool changed = false;
+        if (!ImportNewFeatures(plugins, extended, changed)) return false;
         const auto active = current.location_on_disk.parent_path();
         if (!StoreProfile(extended, ProfileKey(active), current)) return false;
         const auto configs = root / L"configs";
@@ -203,11 +237,10 @@ struct ExtendedSettings::BatchState {
         else {
             failed = !lock.Acquired() || ec || !Read(document, path);
             // Existing installations have already migrated the other features and may have edited them since.
-            if (!failed && seed && !write_lock && !document.HasSection(party_reorder.category)) {
-                const auto plugins = path.parent_path() / L"plugins";
-                SettingsDoc bundle;
-                failed = !ImportFeature(plugins, party_reorder, document) || !bundle.LoadFile(plugins / L"DBBox.json")
-                      || !ImportPartyReorderEnabled(bundle, document) || !document.SaveFile(path, true);
+            if (!failed && seed && !write_lock) {
+                bool changed = false;
+                failed = !ImportNewFeatures(path.parent_path() / L"plugins", document, changed)
+                      || (changed && !document.SaveFile(path, true));
             }
         }
         return !failed;

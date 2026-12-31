@@ -11,7 +11,7 @@
 #include <SerializationIncrement.h>
 #include <ScriptVariables.h>
 
-#include <BackupManager.h>
+#include <Utils/BackupManager.h>
 #ifdef GWToolboxdll_EXPORTS
 #include <Utils/ExtendedSettings.h>
 #endif

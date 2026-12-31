@@ -22,9 +22,7 @@ void ToSSettings::Initialize()
 void ToSSettings::Terminate()
 {
     GW::UI::RemoveUIMessageCallback(&chat_entry);
-#ifdef GWCA_NATIVE
     GW::Agents::SetAllowHiddenNpcTargeting(false);
-#endif
     ToolboxModule::Terminate();
 }
 
@@ -36,9 +34,7 @@ void ToSSettings::ApplySettings()
     raw_dialogs = settings.enable_tas_functionality && settings.enable_raw_dialogs;
     combat_dialogs = settings.enable_dialogs_in_combat;
     remote_chests = settings.enable_remote_chest_opening;
-#ifdef GWCA_NATIVE
     GW::Agents::SetAllowHiddenNpcTargeting(settings.enable_tas_functionality && settings.allow_targeting_hidden_npcs);
-#endif
 }
 
 void ToSSettings::LoadSettings(SettingsDoc& doc, ToolboxIni* legacy)

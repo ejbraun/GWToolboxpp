@@ -14,14 +14,6 @@
 #include <limits>
 #include <numeric>
 
-#ifndef DBBOX_BUILD
-DLLAPI ToolboxPlugin* ToolboxPluginInstance()
-{
-    static DhuumCalculator instance;
-    return &instance;
-}
-#endif
-
 namespace
 {
     const GW::AgentLiving* findDhuum() 

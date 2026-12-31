@@ -148,15 +148,25 @@ file(GLOB SOURCES CONFIGURE_DEPENDS
     "Constants/*.cpp"
     "Modules/*.h"
     "Modules/*.cpp"
+    "Modules/SCTracker/*.h"
+    "Modules/SCTracker/*.cpp"
+    "Modules/SCTools/*.h"
+    "Modules/SCTools/*.cpp"
     "Utils/*.h"
     "Utils/*.cpp"
     "Utils/*.ixx"
     "Widgets/*.h"
     "Widgets/*.cpp"
+    "Widgets/Timers/*.h"
+    "Widgets/Timers/*.cpp"
+    "Widgets/TacticalMinimap/*.h"
+    "Widgets/TacticalMinimap/*.cpp"
     "Widgets/Minimap/*.h"
     "Widgets/Minimap/*.cpp"
     "Windows/*.h"
     "Windows/*.cpp"
+    "Windows/TrackerAdvanced/*.h"
+    "Windows/TrackerAdvanced/*.cpp"
     "Windows/Playbooks/*.cpp"
     "Windows/Playbooks/*.h"
     "Windows/EnvironmentAndLighting/*.cpp"
@@ -221,33 +231,9 @@ set_source_files_properties(
     "${CMAKE_CURRENT_SOURCE_DIR}/Utils/GwDat/AtexDecompress.cpp"
     PROPERTIES COMPILE_FLAGS "/W0")
 
-if(GWTOOLBOX_NATIVE_GWCA)
-    target_link_libraries(GWToolboxdll PRIVATE gwca_native)
-    include("${GWCA_FOLDER}/native/Forwarder.cmake")
-    embed_gwca_forwarder(GWToolboxdll)
-else()
-    target_compile_definitions(GWToolboxdll PRIVATE GWCA_IMPORT)
-    target_link_options(GWToolboxdll PRIVATE "/DELAYLOAD:gwca.dll")
-    target_link_libraries(GWToolboxdll PRIVATE delayimp) # for delay loading gwca
-
-    # Re-embed the current Dependencies/GWCA/bin/gwca.dll on every build
-    set(GWCA_EMBED_DLL "${CMAKE_SOURCE_DIR}/Dependencies/GWCA/bin/gwca.dll")
-    set(GWCA_EMBED_STAMP "${CMAKE_CURRENT_BINARY_DIR}/gwca_embed_stamp.h")
-    if(NOT EXISTS "${GWCA_EMBED_STAMP}")
-        file(WRITE "${GWCA_EMBED_STAMP}" "#define GWCA_EMBED_HASH \"\"\n")
-    endif()
-    add_custom_target(gwca_embed_stamp ALL
-        COMMAND "${CMAKE_COMMAND}"
-                -D "GWCA_EMBED_DLL=${GWCA_EMBED_DLL}"
-                -D "GWCA_EMBED_STAMP=${GWCA_EMBED_STAMP}"
-                -P "${CMAKE_SOURCE_DIR}/cmake/embed_gwca_stamp.cmake"
-        BYPRODUCTS "${GWCA_EMBED_STAMP}"
-        COMMENT "Checking embedded gwca.dll is current"
-        VERBATIM)
-    add_dependencies(GWToolboxdll gwca_embed_stamp)
-    set_source_files_properties("${CMAKE_CURRENT_SOURCE_DIR}/GWToolbox.rc"
-        PROPERTIES OBJECT_DEPENDS "${GWCA_EMBED_DLL};${GWCA_EMBED_STAMP}")
-endif()
+target_link_libraries(GWToolboxdll PRIVATE gwca_native)
+include("${GWCA_FOLDER}/native/Forwarder.cmake")
+embed_gwca_forwarder(GWToolboxdll)
 
 # auto-generated files - export header & pch 
 include(GenerateExportHeader)
@@ -295,46 +281,28 @@ target_include_directories(GWToolboxdll PRIVATE
 
 include(imgui_fonts)
 
-# Built-in features share the plugin lifecycle and migrate their settings into GWTBExtended.json.
-set(BUILTIN_FEATURES
-    AgentPopTimer
-    ArmorSwap
-    DeathPenaltyTimer
-    Dialogs
-    HeartbeatPlugin
-    LootNotifier
-    PartyReorder
-    ProjectileIndicator
-    ShadowstepPredictor
-    SkinChanger
-    Slowload
-    SpeedrunScriptingTools
-    TargetDetector)
-foreach(feature IN LISTS BUILTIN_FEATURES)
-    target_sources(GWToolboxdll PRIVATE
-        "${PROJECT_SOURCE_DIR}/plugins/${feature}/${feature}.cpp"
-        "${PROJECT_SOURCE_DIR}/plugins/${feature}/${feature}.h")
-endforeach()
+# SCTracker's server checks this protocol with X-Plugin-Version and GET /plugin-version.
+set(SCTRACKER_PLUGIN_VERSION 16)
+configure_file("Modules/SCTracker/PluginVersion.generated.h.in"
+    "${CMAKE_CURRENT_BINARY_DIR}/PluginVersion.generated.h" @ONLY)
+
 file(GLOB SCRIPTING_SOURCES CONFIGURE_DEPENDS
-    "${PROJECT_SOURCE_DIR}/plugins/Scripting/*.h"
-    "${PROJECT_SOURCE_DIR}/plugins/Scripting/*.cpp")
+    "Modules/SCTools/Scripting/*.h"
+    "Modules/SCTools/Scripting/*.cpp")
 # Keep the scripting headers (especially io.h) local to the sources that consume them.
 set_source_files_properties(${SCRIPTING_SOURCES}
     "Modules/SCTools.cpp"
-    "${PROJECT_SOURCE_DIR}/plugins/ProjectileIndicator/ProjectileIndicator.cpp"
-    "${PROJECT_SOURCE_DIR}/plugins/SpeedrunScriptingTools/SpeedrunScriptingTools.cpp"
-    PROPERTIES INCLUDE_DIRECTORIES "${PROJECT_SOURCE_DIR}/plugins/Scripting")
+    "Modules/SCTools/ProjectileIndicator.cpp"
+    "Modules/SCTools/SpeedrunScriptingTools.cpp"
+    PROPERTIES INCLUDE_DIRECTORIES "${CMAKE_CURRENT_SOURCE_DIR}/Modules/SCTools/Scripting")
 target_sources(GWToolboxdll PRIVATE
     ${SCRIPTING_SOURCES}
-    "${PROJECT_SOURCE_DIR}/plugins/PartyReorder/PartyOrder.h"
-    "${PROJECT_SOURCE_DIR}/plugins/Base/AsyncStringDecoder.cpp"
-    "${PROJECT_SOURCE_DIR}/plugins/Base/BackupManager.cpp"
-    "${PROJECT_SOURCE_DIR}/plugins/Base/Pathing.cpp"
     "${PROJECT_SOURCE_DIR}/plugins/Base/PluginUtils.cpp"
-    "${PROJECT_SOURCE_DIR}/plugins/Base/Rendering.cpp"
     "${PROJECT_SOURCE_DIR}/plugins/Base/ToolboxPlugin.cpp"
     "${PROJECT_SOURCE_DIR}/plugins/Base/ToolboxUIPlugin.cpp")
-target_include_directories(GWToolboxdll PRIVATE "${PROJECT_SOURCE_DIR}/plugins/Base" "${PROJECT_SOURCE_DIR}/plugins")
+target_include_directories(GWToolboxdll PRIVATE "${PROJECT_SOURCE_DIR}/plugins/Base")
+set_source_files_properties("GWToolbox.rc" PROPERTIES OBJECT_DEPENDS
+    "${CMAKE_CURRENT_SOURCE_DIR}/Windows/TrackerAdvanced/profiles/gwammsc.json;${CMAKE_CURRENT_SOURCE_DIR}/Windows/TrackerAdvanced/profiles/ldoa.json")
 
 find_package(minhook CONFIG REQUIRED)
 

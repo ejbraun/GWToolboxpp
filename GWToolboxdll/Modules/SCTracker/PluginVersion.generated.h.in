@@ -1,0 +1,4 @@
+#pragma once
+
+// Generated from SCTRACKER_PLUGIN_VERSION in GWToolboxdll/CMakeLists.txt for the backend's minimum-version check.
+constexpr int kPluginVersion = @SCTRACKER_PLUGIN_VERSION@;

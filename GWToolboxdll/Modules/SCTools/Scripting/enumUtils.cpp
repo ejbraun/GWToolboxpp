@@ -14,7 +14,7 @@
 #include <GWCA/Managers/UIMgr.h>
 
 #include <ModelNames.h>
-#include <AsyncStringDecoder.h>
+#include <Utils/AsyncStringDecoder.h>
 
 std::string getSkillName(GW::Constants::SkillID id, bool zeroIsAny)
 {

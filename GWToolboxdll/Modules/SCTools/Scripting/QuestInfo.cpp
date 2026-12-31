@@ -12,7 +12,7 @@
 #include <GWCA/Packets/StoC.h>
 
 #include <enumUtils.h>
-#include <AsyncStringDecoder.h>
+#include <Utils/AsyncStringDecoder.h>
 
 #include <ranges>
 #include <chrono>

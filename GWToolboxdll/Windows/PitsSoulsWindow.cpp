@@ -1,5 +1,5 @@
 #include "PitsSoulsWindow.h"
-#include <AsyncStringDecoder.h>
+#include <Utils/AsyncStringDecoder.h>
 
 #include <GWCA/Constants/Constants.h>
 #include <GWCA/GameContainers/Array.h>
@@ -10,14 +10,6 @@
 #include <GWCA/Packets/StoC.h>
 
 #include <cmath>
-
-#ifndef DBBOX_BUILD
-DLLAPI ToolboxPlugin* ToolboxPluginInstance()
-{
-    static PitsSoulsWindow instance;
-    return &instance;
-}
-#endif
 
 namespace {
     constexpr auto SoulLifetimeSeconds = 103.6;

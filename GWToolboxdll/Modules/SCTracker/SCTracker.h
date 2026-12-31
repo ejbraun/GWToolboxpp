@@ -2,6 +2,7 @@
 
 #include <ToolboxPlugin.h>
 #include <PluginUtils.h>
+#include <Utils/EncString.h>
 
 #include <GWCA/Utilities/Hook.h>
 
@@ -52,22 +53,12 @@ public:
     void SaveSettings(const wchar_t* folder) override;
 
     void Initialize(ImGuiContext* ctx, ImGuiAllocFns allocator_fns, HMODULE toolbox_dll) override;
-    void Terminate() override;
+    void SignalTerminate() override;
     void Update(float delta) override;
     // Renders the post-run vote popup only (show_vote_popup gates it) - everything else about this
     // plugin is background data collection with no always-on window.
     void Draw(IDirect3DDevice9*) override;
-    // PluginModule::Draw only calls Draw() at all when this returns a non-null pointer to a true
-    // bool (GWToolboxdll/Modules/PluginModule.cpp) - without an override here (base default is
-    // nullptr), Draw()/DrawVotePopup() never runs, so the popup can never render regardless of
-    // show_vote_popup. Aliasing that same flag means the host only calls Draw() when there's
-    // actually something to show, and ImGui::Begin's close button (which writes through this same
-    // pointer) naturally stops it being called again once dismissed. Returning nullptr while
-    // can_report_failures is false also hides the plugin list's manual "Visible" checkbox
-    // (PluginModule.cpp's DrawSettings, `if (plugin->instance->GetVisiblePtr())`) - otherwise an
-    // unpermitted user could still tick that box, and though DrawVotePopup's own permission check
-    // means nothing would actually render, the checkbox would sit there checked and inert.
-    [[nodiscard]] bool* GetVisiblePtr() override { return can_report_failures ? &show_vote_popup : nullptr; }
+
     // Destroying an in-flight publish_request/submit_request blocks (joins the background HTTP
     // thread); deferring unload until both are done avoids freezing the host UI on plugin disable.
     bool CanTerminate() override
@@ -163,10 +154,7 @@ private:
     void WriteLogEntry(uint32_t utc_start, uint32_t map_id, const std::string& character_name,
                         const std::string& end_reason, const std::vector<PartyMember>& members);
 
-    // PluginUtils::EncString has no safe way to detach from a pending GW::UI::AsyncDecodeStr callback
-    // before destruction (unlike GWToolboxdll's internal GuiUtils::EncString, which has AbandonDecode()).
-    // So a new run's capture can only start once every in-flight EncString from the previous one has
-    // finished decoding — restart_requested + next_* stage the new run until that's safe.
+    // Stage the next run until the last party names finish decoding. GuiUtils detaches callbacks on unload.
     bool restart_requested = false;
     uint32_t next_utc_start = 0;
     uint32_t next_map_id = 0;
@@ -177,7 +165,7 @@ private:
     uint32_t pending_map_id = 0;
     std::string pending_character_name;
     std::vector<PartyMember> party_members;
-    std::vector<std::unique_ptr<PluginUtils::EncString>> party_member_enc_names;
+    std::vector<std::unique_ptr<GuiUtils::EncString>> party_member_enc_names;
 
     // Death tracking for the in-progress run: agent_id -> index into party_members, populated as each
     // member is captured (agent_id is known at that point even before capture fully completes). Not
@@ -192,7 +180,7 @@ private:
     // ordinal, which shifts whenever GWCA's Skills.h header gains/loses an entry anywhere earlier in
     // the list. Persists across runs deliberately (skill names don't change mid-session) rather than
     // being reset in OnInstanceLoadInfo.
-    std::unordered_map<uint32_t, std::unique_ptr<PluginUtils::EncString>> skill_name_cache;
+    std::unordered_map<uint32_t, std::unique_ptr<GuiUtils::EncString>> skill_name_cache;
     struct PendingRoleSkillEvent {
         uint32_t skill_id = 0; // key into skill_name_cache
     };
@@ -289,6 +277,8 @@ private:
     // ProcessSync() tick instead of one per scan interval.
     std::optional<PendingSyncEntry> FindNextPendingEntry();
 
+    bool stopping = false;
+    bool refresh_permissions = false;
     std::string machine_key;
     char machine_key_buf[128] = "";
 
@@ -320,7 +310,7 @@ private:
     // can_report_failures gates all of it, same as before - deliberately NOT renamed even though it
     // now gates two vote kinds (reusing the existing can-report-run-failure permission check, no new
     // permission endpoint).
-    void RequestReportPermission();  // fires permission_request; called once from LoadSettings
+    void RequestReportPermission();  // fires permission_request; requested after a machine key is configured
     void ProcessPermissionCheck();   // polls permission_request completion; called from Update
     void DrawVotePopup();
     void ProcessVoteSubmit(); // polls submit_request completion; called from Update
@@ -381,7 +371,7 @@ private:
 
     // --- Plugin version check ---
     // Two complementary mechanisms, both driven by the same plugin_outdated flag: proactively,
-    // RequestLatestPluginVersion (fired once from LoadSettings, no machine key needed - public
+    // RequestLatestPluginVersion (fired before syncing, no machine key needed - public
     // endpoint) compares the server's declared latest version against this build's own kPluginVersion
     // constant before any sync/report attempt is even made. Reactively, every machine-key-
     // authenticated request (publish_request/submit_request/permission_request) now also sends its
@@ -390,7 +380,7 @@ private:
     // current when the proactive check ran but a newer one has shipped since. Once true,
     // plugin_outdated disables ProcessSync's publish attempt and the vote popup entirely
     // (not just a warning - see their respective gates) until the plugin is updated and restarted.
-    void RequestLatestPluginVersion(); // fires version_check_request; called once from LoadSettings
+    void RequestLatestPluginVersion(); // fires version_check_request; requested after a machine key is configured
     void ProcessVersionCheck();        // polls version_check_request completion; called from Update
     // Sets plugin_outdated (idempotent - a no-op if already set) and writes a one-time local chat
     // warning, since DrawSettings' warning text is easy to miss if the settings tab isn't open.

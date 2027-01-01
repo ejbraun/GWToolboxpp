@@ -1,5 +1,7 @@
 #pragma once
 
+#include <vector>
+
 #include <ToolboxModule.h>
 #include <ToolboxUIElement.h>
 
@@ -39,7 +41,7 @@ public:
 
     static ToolboxIni* OpenSettingsFile(bool fresh = false);
     static SettingsDoc* GetSettingsDoc(bool fresh = false);
-    static std::filesystem::path SaveSettings();
+    static std::filesystem::path SaveSettings(std::vector<std::string>* warnings = nullptr);
     static void ForceTerminate(bool detach_wndproc_handler = true);
     static bool IsProcessExiting();
     static std::filesystem::path LoadSettings();

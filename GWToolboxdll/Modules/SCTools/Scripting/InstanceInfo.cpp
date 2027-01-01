@@ -18,6 +18,7 @@
 
 #include <io.h>
 #include <enumUtils.h>
+#include <Modules/Resources.h>
 #include <Utils/AsyncStringDecoder.h>
 
 #include <cmath>
@@ -60,7 +61,6 @@ namespace {
 void InstanceInfo::resetRuntime()
 {
     ++decodeGeneration;
-    decodedAgentNames.clear();
     decodedItemNames.clear();
     storedTargets.clear();
     doorStatus.clear();
@@ -182,51 +182,41 @@ void InstanceInfo::terminate()
 
 std::string InstanceInfo::getDecodedAgentName(GW::AgentID id)
 {
-    if (const auto found = decodedAgentNames.find(id); found != decodedAgentNames.end()) {
-        return WStringToString(found->second);
-    }
-    const wchar_t* encodedName = nullptr;
-
     // Check in agent infos
-    // Fixed: GetWorldContext() was called twice with no null check and its result used directly; crashes during map transitions.
-    const auto* worldContext = GW::GetWorldContext();
-    if (!worldContext) return "";
-    const auto& agentInfos = worldContext->agent_infos;
-    if (id >= agentInfos.size()) return "";
-    encodedName = agentInfos[id].name_enc;
-
-    // Check players
-    if (!encodedName)
-    {
-        for (const auto& player : worldContext->players)
-        {
+    const auto* encodedName = GW::Agents::GetAgentEncName(id);
+    // Check players who are outside compass range.
+    if (!encodedName) {
+        // Fixed: GetWorldContext() was called twice with no null check and its result used directly; crashes during map transitions.
+        const auto* worldContext = GW::GetWorldContext();
+        if (!worldContext || !worldContext->players.valid()) return "";
+        for (const auto& player : worldContext->players) {
             if (player.agent_id == id) {
                 encodedName = player.name_enc;
                 break;
             }
         }
     }
-
-    // Fall back to NPC name
-    if (!encodedName) 
-    {
-        const auto agent = GW::Agents::GetAgentByID(id);
-        if (!agent || !agent->GetIsLivingType()) return "";
-        const auto npc = GW::Agents::GetNPCByID(agent->GetAsAgentLiving()->player_number);
-        if (!npc) return ""; // Fixed: GetNPCByID() can return null; was dereferenced unconditionally.
-        encodedName = npc->name_enc;
-    }
-
-    if (!encodedName) return "";
-    decodedAgentNames.emplace(id, L"");
-    const auto generation = decodeGeneration;
-    AsyncStringDecoder::Decode(encodedName, [this, id, generation](const wchar_t* decoded) {
-        if (decoded && generation == decodeGeneration) {
-            decodedAgentNames[id] = decoded;
-        }
-    });
-    return "";
+    return Resources::DecodeAgentName(encodedName).value_or("");
 }
+
+std::optional<bool> InstanceInfo::matchesAgentName(const GW::AgentLiving& agent, const std::string_view name)
+{
+    if (name.empty()) return false;
+    const auto* encodedName = GW::Agents::GetAgentEncName(&agent);
+    const auto display = Resources::DecodeAgentName(encodedName);
+    if (display && display->contains(name)) return true;
+
+    // Fall back to NPC name when the instance supplies a different display name.
+    const auto* npc = agent.IsNPC() ? GW::Agents::GetNPCByID(agent.player_number) : nullptr;
+    if (npc && npc->name_enc && npc->name_enc != encodedName) { // GetNPCByID() can return null during map transitions.
+        const auto model = Resources::DecodeAgentName(npc->name_enc);
+        if (model && model->contains(name)) return true;
+        if (!model) return std::nullopt;
+    }
+    if (!display) return std::nullopt;
+    return false;
+}
+
 std::string InstanceInfo::getDecodedItemName(uint32_t item_id)
 {
     if (const auto found = decodedItemNames.find(item_id); found != decodedItemNames.end()) {
@@ -285,7 +275,7 @@ const GW::AgentLiving* InstanceInfo::retrieveTarget(int storageId) const
 
 bool InstanceInfo::isStoredTarget(const GW::AgentLiving& agent) const
 {
-    return std::ranges::any_of(storedTargets, [agent](const auto& element) {
+    return std::ranges::any_of(storedTargets, [&agent](const auto& element) {
         return element.second == agent.agent_id;
     });
 }

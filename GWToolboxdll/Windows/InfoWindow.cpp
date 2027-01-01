@@ -430,7 +430,10 @@ namespace {
         }
         if (ImGui::TreeNodeEx("Advanced", ImGuiTreeNodeFlags_FramePadding | ImGuiTreeNodeFlags_SpanAvailWidth)) {
             InfoField("Addr", "%p", agent);
-            EncInfoField("Name", GW::Agents::GetAgentEncName(agent));
+            const auto* encoded_name = GW::Agents::GetAgentEncName(agent);
+            EncInfoField("Name", encoded_name);
+            const auto decoded_name = Resources::DecodeAgentName(encoded_name);
+            InfoField("Decoded Name", "%s", decoded_name ? decoded_name->c_str() : "Decoding...");
             InfoField("Plane", "%d", agent->plane);
             InfoField("Type", "0x%X", agent->type);
             InfoField("Width", "%f", agent->width1);
@@ -479,6 +482,8 @@ namespace {
                 }
                 InfoField("NPC Flags", "0x%X", npc->npc_flags);
                 EncInfoField("NPC Name", npc->name_enc);
+                const auto npc_name = Resources::DecodeAgentName(npc->name_enc);
+                InfoField("Decoded NPC Name", "%s", npc_name ? npc_name->c_str() : "Decoding...");
                 ImGui::PopID();
             }
             const auto map_agent = GW::Agents::GetMapAgentByID(agent->agent_id);

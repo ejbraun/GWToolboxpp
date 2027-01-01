@@ -638,7 +638,10 @@ void GuildWarsSettingsModule::Initialize()
 bool GuildWarsSettingsModule::SaveCurrentSettingsToFile(const std::filesystem::path& path, std::string& status)
 {
     std::string buffer;
-    if (!CaptureCurrentSettings(buffer, status)) return false;
+    if (!CaptureCurrentSettings(buffer, status)) {
+        status = std::format("Cannot save '{}': {}", FilePersistence::PathText(path), status);
+        return false;
+    }
     return SaveCapturedSettingsToFile(path, buffer, status);
 }
 
@@ -663,12 +666,12 @@ bool GuildWarsSettingsModule::SaveCapturedSettingsToFile(
 {
     const FilePersistence::ScopedConfigLock config_lock;
     if (!config_lock.Acquired()) {
-        status = config_lock.Error();
+        status = std::format("Cannot lock '{}' for writing: {}", FilePersistence::PathText(path), config_lock.Error());
         return false;
     }
     std::string error;
     if (!FilePersistence::WriteIfChanged(path, serialized, error)) {
-        status = std::format("Failed to save Guild Wars settings to '{}': {}", path.string(), error);
+        status = std::format("Failed to save Guild Wars settings: {}", error);
         return false;
     }
     status = std::format("Guild Wars settings saved to '{}'", path.filename().string());

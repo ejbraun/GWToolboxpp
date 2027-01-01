@@ -5,6 +5,7 @@
 #include <filesystem>
 #include <map>
 #include <string>
+#include <vector>
 
 #include <Utils/Json.h>
 
@@ -13,12 +14,13 @@ public:
     using Section = std::map<std::string, glz::raw_json, std::less<>>;
 
     // Single-file form. Missing file is an empty doc, not an error.
-    bool LoadFile(const std::filesystem::path& path);
-    bool SaveFile(const std::filesystem::path& path, bool known_changed = false) const;
+    bool LoadFile(const std::filesystem::path& path, std::string* error = nullptr);
+    bool LoadBuffer(const std::filesystem::path& path, const std::string& buffer, std::string* error = nullptr);
+    bool SaveFile(const std::filesystem::path& path, bool known_changed = false, std::string* error = nullptr) const;
 
     // Folder form: one prettified <section>.json per section. Missing folder is an empty doc.
-    bool LoadFolder(const std::filesystem::path& folder);
-    bool SaveFolder(const std::filesystem::path& folder) const;
+    bool LoadFolder(const std::filesystem::path& folder, std::string* error = nullptr);
+    bool SaveFolder(const std::filesystem::path& folder, std::vector<std::string>* errors = nullptr) const;
     bool SaveFolder() const { return SaveFolder(location_on_disk); }
 
     [[nodiscard]] bool Empty() const { return sections.empty(); }

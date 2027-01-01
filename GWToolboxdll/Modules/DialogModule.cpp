@@ -28,7 +28,9 @@ namespace {
     uint32_t last_agent_id = 0;
     GuiUtils::EncString dialog_body;
 
+    GW::HookEntry dialog_pre_hook;
     GW::HookEntry dialog_hook;
+    uintptr_t dialog_generation = 0;
     using RawSendDialog = void(__cdecl*)(uint32_t dialog_id);
     using GoSignpost = void(__cdecl*)(uint32_t agent_id, uint32_t call_target);
     RawSendDialog raw_send_dialog = nullptr;
@@ -36,6 +38,7 @@ namespace {
     GoSignpost go_signpost = nullptr;
 
     std::map<uint32_t, clock_t> queued_dialogs_to_send;
+    uint32_t queued_agent_id = 0;
 
     struct ChestRequest {
         uint32_t agent_id;
@@ -181,7 +184,8 @@ namespace {
         dialog_buttons.push_back(button_info);
     }
 
-    void OnDialogBodyDecoded(void*, const wchar_t* decoded) {
+    void OnDialogBodyDecoded(void* context, const wchar_t* decoded) {
+        if (!decoded || reinterpret_cast<uintptr_t>(context) != dialog_generation) return;
         static constexpr ctll::fixed_string button_pattern = LR"(<a=([0-9]+)>([^<]+)(<|$))";
 
         std::wstring_view subject(decoded);
@@ -207,6 +211,7 @@ namespace {
 
     void ResetDialog()
     {
+        ++dialog_generation;
         for (const auto d : dialog_buttons) {
             delete d;
         }
@@ -221,6 +226,14 @@ namespace {
         dialog_info = {};
     }
 
+    void ResetDialogState()
+    {
+        ResetDialog();
+        chest_request.reset();
+        queued_dialogs_to_send.clear();
+        queued_agent_id = last_agent_id = last_dialog_id = 0;
+    }
+
     // Not a hook on the frame's callback: TextToSpeechModule and GWCA hook that same function,
     // and GWCA fatally asserts when its own CreateHook then collides on the already-hooked target.
     void OnNPCDialogFrameDestroyed(GW::HookStatus*, const GW::UI::Frame* frame, GW::UI::UIMessage, void*, void*)
@@ -232,11 +245,12 @@ namespace {
 
     void OnDialogClosedByServer()
     {
-        if (queued_dialogs_to_send.empty()) {
+        if (queued_dialogs_to_send.empty() || queued_dialogs_to_send.contains(0)) {
             return;
         }
         // dialog_info may not have been reset yet, depending on which of the close messages arrived first
         const auto agent_id = dialog_info.agent_id ? dialog_info.agent_id : last_agent_id;
+        if (queued_agent_id && agent_id != queued_agent_id) return;
         const auto npc = GW::Agents::GetAgentByID(agent_id);
         const auto me =  npc ? GW::Agents::GetControlledCharacter() : nullptr;
         if (me && GetDistance(npc->pos, me->pos) < GW::Constants::Range::Area) {
@@ -293,9 +307,11 @@ void DialogModule::OnPostUIMessage(const GW::HookStatus* status, const GW::UI::U
                 return; // Dialog closed.
             }
             dialog_info = *new_dialog_info;
+            if (queued_agent_id && queued_agent_id != dialog_info.agent_id) queued_dialogs_to_send.clear();
+            queued_agent_id = dialog_info.agent_id;
             dialog_body.reset(dialog_info.message_enc);
             dialog_info.message_enc = (wchar_t*)dialog_body.encoded().data();
-            GW::UI::AsyncDecodeStr(dialog_info.message_enc, OnDialogBodyDecoded);
+            GW::UI::AsyncDecodeStr(dialog_info.message_enc, OnDialogBodyDecoded, reinterpret_cast<void*>(dialog_generation));
         }
         break;
         case GW::UI::UIMessage::kDialogButton: {
@@ -369,14 +385,14 @@ void DialogModule::Initialize()
     ToolboxModule::Initialize();
     FindDialogActions();
     RegisterUIMessageCallback(&dialog_hook, GW::UI::UIMessage::kMapChange,
-        [](GW::HookStatus*, GW::UI::UIMessage, void*, void*) { chest_request.reset(); });
+        [](GW::HookStatus*, GW::UI::UIMessage, void*, void*) { ResetDialogState(); });
     constexpr GW::UI::UIMessage dialog_ui_messages[] = {
         GW::UI::UIMessage::kSendDialog,
         GW::UI::UIMessage::kDialogBody,
         GW::UI::UIMessage::kDialogButton
     };
     for (const auto message_id : dialog_ui_messages) {
-        RegisterUIMessageCallback(&dialog_hook, message_id, OnPreUIMessage, -0x1);
+        RegisterUIMessageCallback(&dialog_pre_hook, message_id, OnPreUIMessage, -0x1);
         RegisterUIMessageCallback(&dialog_hook, message_id, OnPostUIMessage, 0x500);
     }
 
@@ -385,10 +401,11 @@ void DialogModule::Initialize()
 
 void DialogModule::Terminate()
 {
-    chest_request.reset();
+    ResetDialogState();
     go_signpost = nullptr;
     raw_send_dialog = send_chest_dialog = nullptr;
     ToolboxModule::Terminate();
+    GW::UI::RemoveUIMessageCallback(&dialog_pre_hook);
     GW::UI::RemoveUIMessageCallback(&dialog_hook);
     GW::UI::RemoveCreateUIComponentCallback(&dialog_hook);
     GW::UI::RemoveFrameUIMessageCallback(&dialog_hook);
@@ -426,6 +443,8 @@ void DialogModule::SendRawDialog(const uint32_t dialog_id)
 void DialogModule::SendDialog(const uint32_t dialog_id, clock_t time)
 {
     time = time ? time : TIMER_INIT();
+    if (queued_dialogs_to_send.empty()) queued_agent_id = GetDialogAgent();
+    if (!dialog_id && !GetDialogAgent()) queued_agent_id = GW::Agents::GetTargetId();
     queued_dialogs_to_send[dialog_id] = time;
 
     if (IsQuest(dialog_id)) {
@@ -475,9 +494,10 @@ void DialogModule::SendDialogs(const std::initializer_list<uint32_t> dialog_ids)
 void DialogModule::Update(float)
 {
     if (chest_request) UpdateChest();
-    for (const auto& [dialog_id, time] : queued_dialogs_to_send) {
+    for (const auto [dialog_id, time] : queued_dialogs_to_send) {
         if (TIMER_DIFF(time) > 3000) {
-            // NB: Show timeout error message?
+            // NB: Show timeout error message for explicit dialog IDs too?
+            if (!dialog_id) Log::Warning("No available quest, reward or bounty found. Talk to a nearby NPC and try again.");
             queued_dialogs_to_send.erase(dialog_id);
             break;
         }
@@ -486,12 +506,13 @@ void DialogModule::Update(float)
         }
         if (dialog_id == 0) {
             // If dialog queued is id 0, this means the player wants to take (or accept reward for) the first available quest.
-            queued_dialogs_to_send.erase(dialog_id);
-            AcceptFirstAvailableQuest() || AcceptFirstAvailableBounty();
+            // Buttons and embedded links can arrive after the body.
+            if (AcceptFirstAvailableQuest() || AcceptFirstAvailableBounty()) queued_dialogs_to_send.erase(0);
             break;
         }
         if (IsDialogButtonAvailable(dialog_id) && GW::Agents::SendDialog(dialog_id)) {
-            queued_dialogs_to_send.erase(dialog_id);
+            // A native button click can succeed without a kSendDialog notification.
+            if (queued_dialogs_to_send.contains(dialog_id)) OnDialogSent(dialog_id);
             break;
         }
     }

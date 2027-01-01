@@ -7,20 +7,8 @@
 
 class PartyReorder final : public ToolboxUIPlugin {
 public:
-    struct ProfessionSlot {
-        uint8_t primary = 0;
-        uint8_t secondary = 0;
-        std::string label;
-        bool operator==(const ProfessionSlot&) const = default;
-    };
-
-    struct Sequence {
-        std::string name;
-        std::vector<uint32_t> map_ids;
-        std::vector<ProfessionSlot> slots;
-        bool underworld = false;
-        bool operator==(const Sequence&) const = default;
-    };
+    using ProfessionSlot = PartyOrder::ProfessionSlot;
+    using Sequence = PartyOrder::Sequence;
 
     PartyReorder();
     ~PartyReorder() override = default;
@@ -40,7 +28,7 @@ private:
     using Member = PartyOrder::Member;
 
     struct Preview {
-        Sequence sequence;
+        std::optional<Sequence> sequence;
         std::vector<Member> members;
         PartyOrder::Plan plan;
         PartyOrder::Schedule schedule;
@@ -51,14 +39,13 @@ private:
     static void ChatCommand(GW::HookStatus* status, const wchar_t* command, int argc, const LPWSTR* argv);
     static std::vector<Sequence> DefaultSequences();
     void StartBestSequence(const std::wstring& requested_name = {});
-    void PreviewSequence(size_t sequence_index, bool ignore_map = false);
+    void PreviewSequence(std::optional<size_t> sequence_index, bool ignore_map = false);
     void DrawPreview();
     void CancelReorder(const std::string& reason);
     void AdvanceReorder();
     void UpdateNotifications();
     void SetStatus(std::string status, bool error = false);
     [[nodiscard]] static std::vector<Member> PartyMembers();
-    [[nodiscard]] static std::optional<PartyOrder::Plan> AssignSlots(const Sequence& sequence, const std::vector<Member>& members);
     [[nodiscard]] bool IsSequenceForCurrentMap(const Sequence& sequence) const;
     [[nodiscard]] bool IsPartyReady(std::vector<std::string>* available = nullptr) const;
     [[nodiscard]] bool IsReordering() const { return running_; }

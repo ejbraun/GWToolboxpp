@@ -17,6 +17,9 @@ on:
       - '**/*.rc'
       - '**/*.ico'
       - '**/*.manifest'
+      - 'Dependencies/GWCA/native/LegacyExports.txt'
+      - 'Dependencies/GWCA/native/*.cmake'
+      - 'Dependencies/GWCA/native/GenerateForwarder.py'
       # Build system
       - 'CMakeLists.txt'
       - 'cmake/*.cmake'
@@ -53,13 +56,22 @@ jobs:
     - name: Checkout repository
       uses: actions/checkout@v4
 
-    - name: Install LLVM (clang-cl)
-      run: choco install llvm --no-progress -y
-
     - name: Source vcvars32 (x86)
       uses: ilammy/msvc-dev-cmd@v1
       with:
         arch: x86
+
+    - name: Select Visual Studio LLVM (clang-cl)
+      shell: pwsh
+      run: |
+        # The runner's standalone LLVM can lag behind the MSVC standard library.
+        $llvm = Join-Path $env:VCINSTALLDIR 'Tools\Llvm\x64\bin'
+        $version = & "$llvm\clang-cl.exe" --version
+        if ("$version" -notmatch 'clang version (\d+)' -or [int]$Matches[1] -lt 22) {
+          throw "MSVC 14.52 requires clang-cl 22 or newer. Found $version"
+        }
+        $version
+        $llvm >> $env:GITHUB_PATH
 
     - name: Cache vcpkg toolchain
       id: cache-vcpkg-tool

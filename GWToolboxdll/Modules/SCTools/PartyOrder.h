@@ -3,6 +3,7 @@
 #include <algorithm>
 #include <cstdint>
 #include <numeric>
+#include <optional>
 #include <span>
 #include <string>
 #include <vector>
@@ -10,6 +11,23 @@
 #include <GWCA/Constants/Constants.h>
 
 namespace PartyOrder {
+    struct ProfessionSlot {
+        uint8_t primary = 0;
+        uint8_t secondary = 0;
+        std::string label;
+        bool operator==(const ProfessionSlot&) const = default;
+    };
+
+    struct Sequence {
+        std::string name;
+        std::vector<uint32_t> map_ids;
+        std::vector<ProfessionSlot> slots;
+        bool underworld = false;
+
+        bool SupportsUnderworld() const { return underworld || name == "UWSC" || name == "UWSC 6-man"; }
+        bool operator==(const Sequence&) const = default;
+    };
+
     struct Member {
         uint32_t login_number = 0;
         uint8_t primary = 0;
@@ -25,15 +43,42 @@ namespace PartyOrder {
         std::vector<size_t> lab_candidates;
         uint32_t lab_login = 0;
         bool manual = false;
+        bool used_underworld_roles = false;
 
         bool NeedsLabTank() const { return !lab_candidates.empty() && !lab_login; }
+
+        void SelectMember(const size_t index, const bool move)
+        {
+            if (!manual || !index || index >= labels.size()) return;
+            if (move) {
+                if (std::erase(fixed, index)) movable.push_back(index);
+            }
+            else if (std::erase(movable, index)) {
+                fixed.insert(std::ranges::lower_bound(fixed, index), index);
+            }
+        }
     };
+
+    inline Plan ManualOrder(const size_t count, const bool select_all = false)
+    {
+        Plan plan;
+        plan.manual = true;
+        plan.labels.resize(count);
+        plan.fixed.resize(count);
+        std::iota(plan.fixed.begin(), plan.fixed.end(), 0u);
+        if (select_all && count) {
+            plan.movable.assign(plan.fixed.begin() + 1, plan.fixed.end());
+            plan.fixed.resize(1);
+        }
+        return plan;
+    }
 
     inline Plan Underworld(const std::span<const Member> members, const uint32_t lab_login = 0)
     {
         using P = GW::Constants::Profession;
         Plan plan;
         if (members.size() < 4 || members.size() > 8) return plan;
+        plan.used_underworld_roles = true;
         const auto lowman = members.size() < 7;
         const auto matches = [](const Member& member, const P primary, const P secondary) {
             return static_cast<P>(member.primary) == primary && static_cast<P>(member.secondary) == secondary;
@@ -45,15 +90,8 @@ namespace PartyOrder {
             has_dn |= matches(member, P::Dervish, P::Necromancer);
             if (lowman && matches(member, P::Mesmer, P::Elementalist)) plan.lab_candidates.push_back(i);
         }
+        if (!has_emo) return ManualOrder(members.size(), true);
         plan.labels.resize(members.size());
-        if (!has_emo) {
-            plan.manual = true;
-            plan.lab_candidates.clear();
-            plan.fixed.push_back(0);
-            plan.movable.resize(members.size() - 1);
-            std::iota(plan.movable.begin(), plan.movable.end(), 1u);
-            return plan;
-        }
         for (const auto i : plan.lab_candidates) {
             if (plan.lab_candidates.size() == 1 || members[i].login_number == lab_login) plan.lab_login = members[i].login_number;
         }
@@ -97,8 +135,52 @@ namespace PartyOrder {
                 plan.movable.push_back(i);
             }
         }
+        if (!plan.NeedsLabTank()) {
+            const auto ambiguous = std::ranges::count(roles, Emo) != 1 || std::ranges::count(roles, LabTank) != 1
+                || std::ranges::count(roles, Spiker) > 1;
+            const auto incomplete = !lowman && (std::ranges::count(roles, Spiker) != 1 || std::ranges::count(roles, Offdamage) != 1
+                || std::ranges::contains(plan.labels, "Unassigned"));
+            if (ambiguous || incomplete) return ManualOrder(members.size());
+        }
         std::ranges::stable_sort(plan.movable, {}, [&](const size_t i) { return roles[i]; });
         return plan;
+    }
+
+    inline std::optional<Plan> AssignSlots(const Sequence& sequence, const std::span<const Member> members, size_t* missing = nullptr)
+    {
+        const auto underworld = [&]() -> std::optional<Plan> {
+            if (!sequence.SupportsUnderworld() || members.size() < 4 || members.size() > 8) return std::nullopt;
+            return Underworld(members);
+        };
+        if (sequence.underworld || sequence.slots.empty() || members.size() <= sequence.slots.size()) return underworld();
+
+        Plan result;
+        result.labels.resize(members.size());
+        std::vector used(members.size(), false);
+        const auto assign = [&](this const auto& recurse, const size_t slot_index) -> bool {
+            if (slot_index == sequence.slots.size()) return true;
+            if (missing) *missing = std::max(*missing, slot_index);
+            const auto& slot = sequence.slots[slot_index];
+            for (size_t i = 1; i < members.size(); ++i) {
+                const auto& member = members[i];
+                if (used[i] || member.primary != slot.primary || (slot.secondary && member.secondary != slot.secondary)) continue;
+                used[i] = true;
+                result.movable.push_back(i);
+                if (recurse(slot_index + 1)) {
+                    result.labels[i] = slot.label;
+                    return true;
+                }
+                result.movable.pop_back();
+                used[i] = false;
+            }
+            return false;
+        };
+        // A legacy UWSC preset may have edited labels or slots. Keep a matching custom order and fall back only for this preview.
+        if (!assign(0)) return underworld();
+        for (size_t i = 0; i < members.size(); ++i) {
+            if (!used[i]) result.fixed.push_back(i);
+        }
+        return result;
     }
 
     enum class Action { Kick, Invite, Leave, Rejoin };

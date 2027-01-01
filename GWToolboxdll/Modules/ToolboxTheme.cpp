@@ -73,24 +73,21 @@ namespace {
         error.clear();
         const FilePersistence::ScopedConfigLock config_lock;
         if (!config_lock.Acquired()) {
-            error = config_lock.Error();
+            error = std::format("Cannot lock '{}': {}", FilePersistence::PathText(path), config_lock.Error());
             return false;
         }
         std::error_code ec;
         const auto file_exists = std::filesystem::exists(path, ec);
         if (ec) {
-            error = std::format("Unable to inspect '{}': {}", path.string(), ec.message());
+            error = std::format("Unable to inspect '{}' (Windows error {})", FilePersistence::PathText(path), ec.value());
             return false;
         }
         if (!file_exists) return false;
         std::string buffer;
-        if (!FilePersistence::ReadFileBytes(path, buffer)) {
-            error = std::format("Unable to read '{}'", path.string());
-            return false;
-        }
+        if (!FilePersistence::ReadFileBytes(path, buffer, &error)) return false;
         auto staged = value;
-        if (glz::read<glz::opts{.error_on_unknown_keys = false}>(staged, buffer)) {
-            error = std::format("Unable to parse '{}'", path.string());
+        if (const auto result = glz::read<glz::opts{.error_on_unknown_keys = false}>(staged, buffer)) {
+            error = std::format("Unable to parse JSON in '{}' near byte {}", FilePersistence::PathText(path), result.count);
             return false;
         }
         value = std::move(staged);
@@ -103,12 +100,12 @@ namespace {
         error.clear();
         std::string buffer;
         if (glz::write<glz::opts{.prettify = true}>(value, buffer)) {
-            error = std::format("Unable to serialise '{}'", path.string());
+            error = std::format("Unable to serialise '{}'", FilePersistence::PathText(path));
             return false;
         }
         const FilePersistence::ScopedConfigLock config_lock;
         if (!config_lock.Acquired()) {
-            error = config_lock.Error();
+            error = std::format("Cannot lock '{}': {}", FilePersistence::PathText(path), config_lock.Error());
             return false;
         }
         return FilePersistence::WriteIfChanged(path, buffer, error);
@@ -226,7 +223,7 @@ void ToolboxTheme::Terminate()
 // Theme values live in Theme.json (a separate, shareable file), not in the SettingsDoc
 void ToolboxTheme::LoadSettings(SettingsDoc& doc, ToolboxIni* legacy)
 {
-    last_load_succeeded_ = true;
+    last_load_error_.clear();
     ToolboxUIElement::LoadSettings(doc, legacy);
 
     const auto json_path = Resources::GetSettingFile(ThemeJsonFilename);
@@ -241,7 +238,7 @@ void ToolboxTheme::LoadSettings(SettingsDoc& doc, ToolboxIni* legacy)
         return;
     }
     if (!error.empty()) {
-        last_load_succeeded_ = false;
+        last_load_error_ = error;
         Log::Warning("Unable to load theme: %s", error.c_str());
         return;
     }
@@ -317,8 +314,8 @@ void ToolboxTheme::SaveUILayout()
     }
     std::string error;
     if (!WriteJsonFile(Resources::GetSettingFile(LayoutJsonFilename), layout, error)) {
-        last_save_succeeded_ = false;
-        Log::Error("Unable to save window layout: %s", error.c_str());
+        last_save_errors_.push_back(std::format("Unable to save Layout.json: {}", error));
+        Log::Error("%s", last_save_errors_.back().c_str());
     }
 }
 
@@ -364,7 +361,7 @@ void ToolboxTheme::LoadUILayout()
     if (!json_loaded) {
         layout.clear();
         if (!error.empty()) {
-            last_load_succeeded_ = false;
+            last_load_error_ = error;
             Log::Warning("Unable to load window layout: %s", error.c_str());
         }
         else {
@@ -467,12 +464,12 @@ void ToolboxTheme::ApplyWindowSettings(ImGuiWindow* window) const
 
 void ToolboxTheme::SaveSettings(SettingsDoc& doc)
 {
-    last_save_succeeded_ = true;
+    last_save_errors_.clear();
     ToolboxUIElement::SaveSettings(doc);
 
-    if (!last_load_succeeded_) {
-        last_save_succeeded_ = false;
-        Log::Error("Theme and layout were not saved because the current profile did not load safely");
+    if (!last_load_error_.empty()) {
+        last_save_errors_.push_back(std::format("Theme and layout save blocked by an earlier error. {}", last_load_error_));
+        Log::Error("%s", last_save_errors_.back().c_str());
         return;
     }
 
@@ -484,8 +481,8 @@ void ToolboxTheme::SaveSettings(SettingsDoc& doc)
     const auto theme = ThemeFromStyle(style, ImGui::FontScale());
     std::string error;
     if (!WriteJsonFile(Resources::GetSettingFile(ThemeJsonFilename), theme, error)) {
-        last_save_succeeded_ = false;
-        Log::Error("Unable to save theme: %s", error.c_str());
+        last_save_errors_.push_back(std::format("Unable to save Theme.json: {}", error));
+        Log::Error("%s", last_save_errors_.back().c_str());
     }
 
     SaveUILayout();

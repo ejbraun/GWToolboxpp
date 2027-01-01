@@ -1,52 +1,41 @@
 ---
 title: "Fork release versioning"
-description: "DBBox and Toolbox integer revisions, patch notes, local checks and publishing workflow."
+description: "How Toolbox sets the launcher revision, checks the DLL and manifest, and publishes a hotfix."
 section: features
 ---
 
-`cmake/fork_versions.cmake` defines independent `DBBOX_PLUGIN_VERSION` and `GWTOOLBOX_FORK_VERSION` integers, plus `GWTOOLBOX_PLUGIN_ABI`. Append chronological patch notes to `plugins/DBBox/DBBox.patch.txt` or `GWToolboxdll/GWToolboxdll.patch.txt` whenever its revision increases:
+## Prepare a release
+
+Keep the upstream series in `GWTOOLBOXDLL_VERSION` in `CMakeLists.txt`. Increase `GWTOOLBOX_FORK_VERSION` in `cmake/fork_versions.cmake` for each release, including when the upstream series changes. For example, series `8.36` and revision `11` produce DLL version `8.36.11` and integer manifest version `11`. Leave `GWTOOLBOXDLL_VERSION_BETA` empty for a release.
+
+Append a dated section to `GWToolboxdll/GWToolboxdll.patch.txt` with one bullet per change. Keep all earlier entries in chronological order.
 
 ```text
-## v2 - 2026-09-06
-- Describe the release change.
+## v11 - 2027-01-01
+- Fixed stuck hotkey selection in SST and Slowload.
 ```
 
-Toolbox keeps upstream `GWTOOLBOXDLL_VERSION` and the numeric Windows version tuple. Its FileVersion/ProductVersion text and fork display become `<upstream>.<fork revision>`. The fork revision keeps increasing across upstream updates. SCTracker's sources, revision constant, generated header and notes are unchanged.
+DBBox and SCTracker features now ship inside Toolbox. The release workflow publishes one Toolbox DLL and manifest. GWRL is built in, and Toolbox manages the private GWCA compatibility DLL. None of these need a separate release revision. The plugin ABI and launcher communication protocol have their own versions.
 
-GWRL is an unversioned built-in Toolbox module. It ships inside `GWToolboxdll.dll` and has no separate CMake release version, manifest or published artifact. `GWTOOLBOX_PLUGIN_ABI` identifies binary compatibility between Toolbox and DBBox; `GWTOOLBOX_FORK_BUILD_ID` identifies the shared source build. The communication protocol version and capabilities identify wire compatibility independently of artifact release revisions.
+## Check the build locally
 
-## Local outputs and checks
-
-The native build emits `DBBox.version.json` and `GWToolboxdll.version.json` beside the DLLs. Both contain `name`, integer `version`, UTC `compiled_at`, DLL `sha256`, `toolbox_abi` and `build_id`. The Toolbox manifest carries only its integer fork revision; the combined display version remains in the DLL. DBBox embeds its integer Windows version text and exposes `ToolboxArtifactInfo` to the running bridge.
-
-DBBox requires a matching `GWTOOLBOX_PLUGIN_ABI`; a mismatch is refused before initialization. SCTracker retains its existing interface without requiring the new export.
-
-Tests and release-metadata validation run locally only. The CMake workflows do not build, run or upload the test suites, and changes under `tests/` do not trigger them. Keep test outputs in the separate `build-gwrl-tests/` directory.
+Configure again after committing so that `GWTOOLBOX_FORK_BUILD_ID` reflects the commit being tested. In a Windows checkout with the vcpkg toolchain configured, run the following from the repository root.
 
 ```powershell
-cmake --build build --config RelWithDebInfo --target DBBox
+py -3 scripts/validate-fork-release.py
+cmake --preset=vcpkg -DGWTOOLBOX_BUILD_EXAMPLE_PLUGIN=OFF -DGWTOOLBOXDLL_VERSION_BETA:STRING=
+cmake --build build --config RelWithDebInfo
 py -3 scripts/validate-fork-release.py --bin bin/RelWithDebInfo
-cmake -S tests/gwrl -B build-gwrl-tests -G "Visual Studio 18 2026" -A Win32
-cmake --build build-gwrl-tests --config Release
-ctest --test-dir build-gwrl-tests -C Release --output-on-failure
 ```
 
-Keep matching DLL/PDB pairs locally, indexed by DLL hash. A revision alone cannot identify symbols if rebuilt. PDBs and compressed PDBs are excluded from Actions artifacts and release uploads.
+CMake generates `GWToolboxdll.version.json` next to the DLL after linking. The manifest includes the name, integer revision, UTC build time, SHA-256 of the DLL, plugin ABI and build ID. Rebuild to regenerate the manifest whenever the DLL changes. Keep matching DLL and PDB files locally, indexed by DLL hash.
 
-## Publishing
+The local checker validates the patch notes and revision. With `--bin` it also checks the manifest, DLL hash and local symbols. Run regression tests separately. The CMake workflows exclude `tests/` from their path triggers and do not run the test suites.
 
-`.github/workflows/cmake.yml` builds DBBox and Toolbox and publishes their generated manifests and patch notes. Changes to version header templates, patch notes and the manifest writer trigger the same builds as source changes.
+## Publish from master
 
-| Output | Payload/destination |
-| --- | --- |
-| Actions build artifact | Build outputs, excluding `.pdb` and `.pdb.gz` files |
-| DBBox metadata/notes | DLL, generated integer manifest and cumulative patch notes in existing `gs://${GCP_PLUGIN_BUCKET}/plugins/DBBox/` objects and GitHub release assets |
-| Toolbox metadata/notes | DLL, generated integer manifest and cumulative `GWToolboxdll.patch.txt` in existing `gs://${GCP_PLUGIN_BUCKET}/plugins/GWToolboxdll/` objects and versioned GitHub release assets |
-| Fork release tag/body | `gwtoolbox-v<upstream>.<fork revision>`, read from the DLL FileVersion resource, with cumulative Toolbox fork patch notes |
-| Rolling plugin release | Plugin build outputs, excluding symbols, and available patch notes in the existing `plugins-latest` prerelease |
+The fork's `.github/workflows/cmake.yml` publishes on eligible pushes to `master`. It checks that the last component of the DLL's FileVersion matches the integer manifest revision. A push to a hotfix branch alone does not publish a release.
 
-Publication remains restricted to master builds of the fork. Bucket uploads also require the existing Google Cloud secret and bucket variable. A versioned release is created only when its fork tag is absent; the rolling plugin release and configured bucket objects refresh on each eligible master build.
-
-SCTracker keeps its existing revision, generated header, manifest and patch notes. The common upload filter excludes its PDB too. Symbols stay local; the workflow creates no build archive releases.
-
-The launcher must verify hashes and retry a manifest/DLL mismatch: fixed bucket objects are separate writes, so publication cannot make concurrent downloads atomic.
+- With the Google Cloud credentials and bucket configured, the workflow uploads the DLL, generated manifest and cumulative patch notes to `plugins/GWToolboxdll/` in that order. The launcher checks the hash because downloads can overlap these separate uploads.
+- If the version tag is absent, the workflow creates a release such as `gwtoolbox-v8.36.11` with the launcher executable, Toolbox DLL, manifest and cumulative patch notes.
+- The workflow excludes PDBs and compressed PDBs from uploaded artifacts and releases.

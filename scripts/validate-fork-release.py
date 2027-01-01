@@ -8,22 +8,39 @@ parser = argparse.ArgumentParser()
 parser.add_argument("--bin", type=Path)
 args = parser.parse_args()
 root = Path(__file__).resolve().parents[1]
-versions = (root / "cmake/fork_versions.cmake").read_text()
-for name, constant, notes in (
-    ("DBBox", "DBBOX_PLUGIN_VERSION", "plugins/DBBox/DBBox.patch.txt"),
-    ("GWToolboxdll", "GWTOOLBOX_FORK_VERSION", "GWToolboxdll/GWToolboxdll.patch.txt"),
-):
-    version = int(re.search(rf"set\({constant} (\d+)\)", versions)[1])
-    assert 0 < version <= 2147483647, (name, version)
-    headings = re.findall(r"^## v(\d+) - \d{4}-\d{2}-\d{2}$", (root / notes).read_text(), re.M)
-    assert headings and list(map(int, headings)) == sorted(set(map(int, headings))), notes
-    assert int(headings[-1]) == version, (name, "Append patch notes for the new revision")
-    if args.bin:
-        manifest = json.loads((args.bin / f"{name}.version.json").read_text())
-        assert manifest["name"] == name and manifest["version"] == version, manifest
-        assert manifest["sha256"] == hashlib.sha256((args.bin / f"{name}.dll").read_bytes()).hexdigest(), name
-        assert manifest["toolbox_abi"] > 0 and manifest["build_id"], name
-        assert (args.bin / f"{name}.pdb").stat().st_size > 0, name
-        if name == "GWToolboxdll":
-            assert "display_version" not in manifest, manifest
-print("DBBox and Toolbox release metadata is valid.")
+versions = (root / "cmake/fork_versions.cmake").read_text(encoding="utf-8")
+
+
+def require(condition, message):
+    if not condition:
+        raise SystemExit(message)
+
+
+def constant(name):
+    match = re.search(rf"^set\({name} (\d+)\)", versions, re.M)
+    require(match and 0 < int(match[1]) <= 2147483647, f"Invalid or missing {name}")
+    return int(match[1])
+
+
+version = constant("GWTOOLBOX_FORK_VERSION")
+abi = constant("GWTOOLBOX_PLUGIN_ABI")
+notes = (root / "GWToolboxdll/GWToolboxdll.patch.txt").read_text(encoding="utf-8-sig")
+headings = [int(n) for n in re.findall(r"^## v(\d+) - \d{4}-\d{2}-\d{2}$", notes, re.M)]
+require(headings == sorted(set(headings)), "Toolbox patch note revisions must be unique and increasing")
+require(headings and headings[-1] == version, f"Expected Toolbox patch notes for v{version}")
+require(re.search(r"^- \S", notes.rsplit("\n## ", 1)[-1], re.M), f"Missing patch notes for v{version}")
+
+if args.bin:
+    manifest = json.loads((args.bin / "GWToolboxdll.version.json").read_text(encoding="utf-8"))
+    require(manifest.get("name") == "GWToolboxdll", "Unexpected manifest name")
+    require(type(manifest.get("version")) is int and manifest["version"] == version,
+            f"Expected integer manifest revision {version}")
+    require(type(manifest.get("toolbox_abi")) is int and manifest["toolbox_abi"] == abi,
+            f"Expected Toolbox ABI {abi}")
+    require(manifest.get("build_id") and manifest.get("compiled_at"), "Missing build ID or timestamp")
+    require("display_version" not in manifest, "The display version belongs in the DLL")
+    digest = hashlib.sha256((args.bin / "GWToolboxdll.dll").read_bytes()).hexdigest()
+    require(manifest.get("sha256") == digest, "Manifest SHA-256 does not match GWToolboxdll.dll")
+    require((args.bin / "GWToolboxdll.pdb").stat().st_size > 0, "Missing local Toolbox symbols")
+
+print(f"Toolbox v{version} release metadata is valid (ABI {abi}).")

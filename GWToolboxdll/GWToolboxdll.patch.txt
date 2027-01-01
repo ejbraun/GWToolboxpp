@@ -85,12 +85,12 @@ Happy New Year!
 - Added some neat stuff under the hood for after Afterlife is released related to further integrations with GWBuddy
 
 ## v11 - 2027-01-01
-- Fixed /dialog take and /dialog 0 missing quest and reward buttons, including when the NPC conversation opens slowly.
-- Fixed SST skipping targets on the first name lookup. Select target with characteristics now checks both the display name and the NPC name.
-- SST can now match hostile targets while party data is loading. If an allegiance or distance-to-player search finds nobody, it checks again for up to 200 ms.
-- Added Decoded Name and Decoded NPC Name under Info > Target > Advanced. Copy either value into SST's Name filter.
-- If /tb save reports extended settings warnings, open Settings > Toolbox Settings > Config Profiles > Profile warnings to see and copy the details. Toolbox also writes them to log.txt.
-- SST now rotates away from the current target when another eligible match exists. Fixed party membership, stored target exclusions, skill slot 8 and short-lived trigger checks. Reduced repeated agent scans.
-- Legacy plugin settings now import automatically when an INI file has a .json extension. Existing extended settings and source files stay intact.
-- PartyReorder falls back to Underworld roles for unmatched UWSC presets. Use /reorder manual to choose who moves and review the order before starting.
-- Fixed stuck hotkey selection in SST and Slowload. The picker now ignores held keys, remembers modifiers at the time of the press and lets you cancel with Esc.
+- Fixed /dialog take and /dialog 0 when an NPC's quest, reward or bounty options appear late. Toolbox now warns you if no option appears within three seconds.
+- Toolbox now detects INI settings in legacy .json files. Restart Toolbox to retry a failed import automatically. Your existing GWTBExtended.json categories and original plugin files are preserved.
+- If /tb save reports warnings, open Toolbox Settings > Config Profiles > Profile warnings to see which files or modules failed. Use Copy warnings or look for [Profile save] in log.txt.
+- Fixed stuck hotkey selection in SST and Slowload. The picker ignores keys already held, captures Ctrl, Shift and Alt when you press the new key, and lets you cancel with Esc.
+- SST's Name filter now waits for decoded names and checks both the display name and NPC name. Copy either from Info > Target > Advanced.
+- SST can match hostile targets while party data is loading. Searches using Allegiance or Distance to player retry for up to 200 ms when no target matches.
+- SST's Rotate option now switches targets when another eligible match exists, even with Prefer non-hexed enabled. Clear Require same model as target to rotate across enemy types.
+- Fixed SST checks for party membership, stored targets, buff duration, skill energy costs and skillbar slot 8. Reduced repeated agent scans and fixed missed short-lived trigger conditions.
+- PartyReorder now tries Underworld roles when saved UWSC slots do not match the party. If roles are unclear, the leader can select and arrange players manually. Use /reorder manual to go straight to the preview.

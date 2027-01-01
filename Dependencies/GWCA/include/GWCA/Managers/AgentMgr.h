@@ -162,6 +162,7 @@ namespace GW {
 
 		GWCA_API bool GetAgentMatchesFlags(const Agent*, AgentTargetFlags flags = TargetFilter::Any);
 		void SetAllowHiddenNpcTargeting(bool allow);
+		bool CanTargetAgent(const Agent* agent);
 
 		GWCA_API bool RefreshAgentNameTag(const Agent*);
 

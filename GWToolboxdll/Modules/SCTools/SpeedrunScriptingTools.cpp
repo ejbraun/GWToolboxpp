@@ -1127,7 +1127,7 @@ void SpeedrunScriptingTools::SaveSettings([[maybe_unused]] const wchar_t* folder
     const auto groups = encode(m_groups);
     if (!scripts || !groups) {
 #ifdef GWToolboxdll_EXPORTS
-        ExtendedSettings::CancelSave();
+        ExtendedSettings::CancelSave("SST could not encode scripts or groups");
 #endif
         logMessage("Unable to encode SST scripts or groups. The previous settings and backups were kept.", Name());
         return;
@@ -1244,59 +1244,37 @@ void SpeedrunScriptingTools::Update(float delta)
         }
     }
 
-    const auto canRunScript = [&](const Script& script) {
-        if (!script.enabled || (script.conditions.empty() && script.trigger == Trigger::None) || script.actions.empty()) return false;
-        if (GW::Map::GetInstanceType() == GW::Constants::InstanceType::Outpost && !canBeRunInOutPost(script)) return false;
-        if (std::ranges::any_of(m_currentScripts,[&](const Script& s){ return s.getId() == script.getId();})) return false;
-
-        return checkConditions(script.conditions);
-    };
-    const auto addToCurrentScripts = [&](Script& script) {
-        if (script.showMessageWhenTriggered) logMessage(std::string{"Run script "} + script.name);
-        script.triggered = false;
-        m_currentScripts.push_back(script);
-    };
-    const auto hasTrigger = [](const Script& s) {
-        return s.trigger != Trigger::None;
-    };
-    const auto isTriggered = [](const Script& s) {
-        return s.triggered;
-    };
-
+    const auto inOutpost = GW::Map::GetInstanceType() == GW::Constants::InstanceType::Outpost;
     // Find script to use
-    const auto checkScripts = [&](std::vector<Script>& scripts, std::vector<ConditionPtr>& groupConditions) 
+    const auto checkScripts = [&](std::vector<Script>& scripts, const std::vector<ConditionPtr>& groupConditions)
     {
         if (std::ranges::any_of(m_currentScripts, [](const Script& s){ return s.globallyExclusive; })) return;
-        const auto isRunningAnyScript = m_currentScripts.size() > 0;
+        const auto tryStart = [&](Script& script) {
+            if (!script.enabled || script.actions.empty() || (inOutpost && !canBeRunInOutPost(script))) {
+                script.triggered = false;
+                return false;
+            }
+            if (!m_currentScripts.empty() && !script.canLaunchInParallel) return false;
+            if (std::ranges::any_of(m_currentScripts, [&](const Script& running) { return running.getId() == script.getId(); })) return false;
+
+            // Hotkey and packet criteria were sampled at the event. Map-load criteria need a ready instance.
+            script.triggered = false;
+            if ((script.trigger == Trigger::None || script.trigger == Trigger::InstanceLoad) && !checkConditions(script.conditions)) return false;
+            if (!checkConditions(script.conditions, CheckType::Final) || !checkConditions(groupConditions, CheckType::Final)) return false;
+            if (script.showMessageWhenTriggered) logMessage(std::string{"Run script "} + script.name);
+            m_currentScripts.push_back(script);
+            return true;
+        };
 
         // Check scripts with triggers first, as these are typically more time-sensitive
-        for (auto& script : scripts | std::views::filter(hasTrigger) | std::views::filter(isTriggered)) {
-            if (isRunningAnyScript && !script.canLaunchInParallel) continue;
-            
-            script.triggered = false;
-
-            if (!canRunScript(script))
-                continue;
-            if (checkConditions(script.conditions, CheckType::Final) && checkConditions(groupConditions, CheckType::Final))
-                addToCurrentScripts(script);
-            return;
+        for (auto& script : scripts) {
+            if (script.trigger != Trigger::None && script.triggered && tryStart(script)) return;
         }
-        // Run any scripts still waiting for execution
-        for (auto& script : scripts | std::views::filter(std::not_fn(hasTrigger)) | std::views::filter(isTriggered)) 
-        {
-            if (isRunningAnyScript && !script.canLaunchInParallel) continue;
-            
-            script.triggered = false;
 
-            if (!canRunScript(script)) continue;
-            if (checkConditions(script.conditions, CheckType::Final) && checkConditions(groupConditions, CheckType::Final)) addToCurrentScripts(script);
-            return;
-        }
-        
+        // Run any scripts still waiting for execution without losing a one-update match.
         // Trigger "Always on" scripts
-        for (auto& script : scripts | std::views::filter(std::not_fn(hasTrigger))) 
-        {
-            script.triggered = (!isRunningAnyScript || script.canLaunchInParallel) && canRunScript(script) && checkConditions(script.conditions);
+        for (auto& script : scripts) {
+            if (script.trigger == Trigger::None && !script.conditions.empty() && tryStart(script)) return;
         }
     };
 
@@ -1322,9 +1300,9 @@ bool SpeedrunScriptingTools::WndProc(const UINT Message, const WPARAM wParam, LP
     Hotkey pressedKey{};
     switch (Message) {
         case WM_KEYDOWN:
-            if (const auto isRepeated = (int)lparam & (1 << 30)) break;
-            [[fallthrough]];
         case WM_SYSKEYDOWN:
+            if (lparam & (1L << 30)) break;
+            [[fallthrough]];
         case WM_KEYUP:
         case WM_SYSKEYUP:
             pressedKey.keyData = static_cast<int>(wParam);
@@ -1384,6 +1362,7 @@ bool SpeedrunScriptingTools::WndProc(const UINT Message, const WPARAM wParam, LP
                     if (script.enabledToggleHotkey == pressedKey) {
                         if (script.showMessageWhenToggled) logMessage(script.enabled ? std::string{"Disable script "} + script.name : std::string{"Enable script "} + script.name);
                         script.enabled = !script.enabled;
+                        if (!script.enabled) script.triggered = false;
                         enable_state_changed = true;
                         triggered = true;
                     }
@@ -1391,8 +1370,8 @@ bool SpeedrunScriptingTools::WndProc(const UINT Message, const WPARAM wParam, LP
                     if (script.enabled && script.trigger == Trigger::Hotkey && script.triggerData.hotkey == pressedKey && GW::Map::GetInstanceType() != GW::Constants::InstanceType::Loading) {
                         const auto conditionsMet = checkConditions(script.conditions);
 
-                        script.triggered = conditionsMet;
-                        triggered = conditionsMet || alwaysBlockHotkeyKeys;
+                        script.triggered |= conditionsMet;
+                        triggered |= conditionsMet || alwaysBlockHotkeyKeys;
                     }
                 }
             };
@@ -1540,7 +1519,7 @@ bool SpeedrunScriptingTools::triggerScripts(Trigger triggerType, std::function<b
     {
         std::ranges::for_each(scripts, [&](Script& s) 
         {
-            const auto triggered = s.enabled && s.trigger == triggerType && (!checkConds || checkConditions(s.conditions) && extraConditions(s));
+            const auto triggered = s.enabled && s.trigger == triggerType && extraConditions(s) && (!checkConds || checkConditions(s.conditions));
             s.triggered |= triggered;
             triggeredAny |= triggered;
         });

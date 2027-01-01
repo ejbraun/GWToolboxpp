@@ -126,19 +126,18 @@ namespace {
         }
     }
 
-    uint32_t getEnergyCost(const GW::Skill& skill)
+    uint32_t getEnergyCost(const GW::Skill& skill, const GW::AgentID agentId)
     {
         double cost = skill.GetEnergyCost();
-        if (GW::Effects::GetPlayerEffectBySkillId(GW::Constants::SkillID::Quickening_Zephyr))
+        const auto* effects = GW::Effects::GetAgentEffects(agentId);
+        if (effects && std::ranges::contains(*effects, GW::Constants::SkillID::Quickening_Zephyr, &GW::Effect::skill_id))
         {
             cost *= 2;
         }
 
         const auto reduceCostBasedOnAttribute = [&](GW::Constants::Attribute attribute)
         {
-            const auto player = GW::Agents::GetControlledCharacter();
-            if (!player) return;
-            const auto playerAttributes = GW::PartyMgr::GetAgentAttributes(player->agent_id);
+            const auto playerAttributes = GW::PartyMgr::GetAgentAttributes(agentId);
             if (!playerAttributes) return;
             const auto attributeLevel = playerAttributes[(uint32_t)attribute].level;
             cost *= (1. - attributeLevel * 0.04);
@@ -489,7 +488,7 @@ bool PartyHasLoadedInCondition::check() const
     if (req == PlayerConnectednessRequirement::All)
         return std::ranges::all_of(partyInfo->players, [](const auto& player) { return player.connected(); });
     else
-        return slot - 1 < (int)partyInfo->players.size() && partyInfo->players[slot - 1].connected();
+        return slot >= 1 && slot <= static_cast<int>(partyInfo->players.size()) && partyInfo->players[slot - 1].connected();
 }
 bool PartyHasLoadedInCondition::drawSettings()
 {
@@ -589,9 +588,9 @@ bool PlayerHasBuffCondition::check() const
 {
     const auto effect = GW::Effects::GetPlayerEffectBySkillId(id);
     if (!effect) return false;
-    if (hasMinimumDuration && effect->GetTimeRemaining() < DWORD(minimumDuration)) return false;
-    if (hasMaximumDuration && effect->GetTimeRemaining() > DWORD(maximumDuration)) return false;
-    return true;
+    if (!hasMinimumDuration && !hasMaximumDuration) return true;
+    const auto remaining = effect->GetTimeRemaining();
+    return (!hasMinimumDuration || remaining >= DWORD(minimumDuration)) && (!hasMaximumDuration || remaining <= DWORD(maximumDuration));
 }
 bool PlayerHasBuffCondition::drawSettings()
 {
@@ -675,7 +674,7 @@ bool PlayerHasSkillCondition::check() const
                 if (!skilldata) return false;
                 if (skill.GetRecharge() > 0) return false;
                 if (skill.adrenaline_a < skilldata->adrenaline) return false;
-                if (getEnergyCost(*skilldata) > player->energy * player->max_energy) return false;
+                if (getEnergyCost(*skilldata, player->agent_id) > player->energy * player->max_energy) return false;
                 return weaponFulfillsRequirement((EquippedWeaponType)player->weapon_type, (WeaponRequirement)skilldata->weapon_req, skilldata->type);
         }
         return false;
@@ -737,12 +736,14 @@ bool HeroHasSkillCondition::check() const
                 const auto skilldata = GW::SkillbarMgr::GetSkillConstantData(skillBarSkill->skill_id);
                 if (!skilldata) return false;
                 if (skillBarSkill->adrenaline_a < skilldata->adrenaline) return false;
-                if (getEnergyCost(*skilldata) > player->energy * player->max_energy) return false;
+                const auto* mapAgent = GW::Agents::GetMapAgentByID(agentId);
+                if (mapAgent && mapAgent->max_energy > 0.f && getEnergyCost(*skilldata, agentId) > mapAgent->cur_energy) return false;
 
-                const auto hero = GW::Agents::GetAgentByID(agentId);
-                if (!hero || !hero->GetIsLivingType()) return true; // Hero is out of range, assume it's fine
-                if (hero->GetAsAgentLiving()->skill) return false;
-                return weaponFulfillsRequirement((EquippedWeaponType)hero->GetAsAgentLiving()->weapon_type, (WeaponRequirement)skilldata->weapon_req, skilldata->type);
+                const auto* agent = GW::Agents::GetAgentByID(agentId);
+                const auto* hero = agent ? agent->GetAsAgentLiving() : nullptr;
+                if (!hero) return false; // An out-of-range hero's weapon and casting state cannot be confirmed.
+                if (hero->skill || hero->GetIsDead()) return false;
+                return weaponFulfillsRequirement((EquippedWeaponType)hero->weapon_type, (WeaponRequirement)skilldata->weapon_req, skilldata->type);
             }
             default:
                 return false;
@@ -790,9 +791,9 @@ bool PlayerHasSkillBySlotCondition::check() const
 {
     const auto player = GW::Agents::GetControlledCharacter();
     const auto bar = GW::SkillbarMgr::GetPlayerSkillbar();
-    if (!player || !bar || !bar->IsValid() || slot < 1 || slot > 7) return false;
+    if (!player || !bar || !bar->IsValid() || slot < 1 || slot > 8) return false;
 
-    const auto skill = bar->skills[slot - 1];
+    const auto& skill = bar->skills[slot - 1];
     if (skill.skill_id == GW::Constants::SkillID::No_Skill ||
         (uint32_t)skill.skill_id > (uint32_t)GW::Constants::SkillID::Dhuums_Covenant_Broken)
     {
@@ -811,7 +812,7 @@ bool PlayerHasSkillBySlotCondition::check() const
         if (!skilldata) return false;
         if (skill.GetRecharge() > 0) return false;
         if (skill.adrenaline_a < skilldata->adrenaline) return false;
-        if (getEnergyCost(*skilldata) > player->energy * player->max_energy) return false;
+        if (getEnergyCost(*skilldata, player->agent_id) > player->energy * player->max_energy) return false;
         return weaponFulfillsRequirement((EquippedWeaponType)player->weapon_type, (WeaponRequirement)skilldata->weapon_req, skilldata->type);
     }
     return false;
@@ -1130,7 +1131,7 @@ void ItemInInventoryCondition::serialize(OutputStream& stream) const
 bool ItemInInventoryCondition::check() const
 {
     const auto item = FindMatchingItem(modelId);
-    return item && item->bag->bag_type == GW::Constants::BagType::Inventory;
+    return item && item->bag && item->bag->bag_type == GW::Constants::BagType::Inventory;
 }
 bool ItemInInventoryCondition::drawSettings()
 {
@@ -1826,14 +1827,23 @@ bool AgentWithCharacteristicsCountCondition::check() const
     const auto agents = GW::Agents::GetAgentArray();
     if (!agents) return false;
 
-    const auto actualCount = std::ranges::count_if(*agents, [&](GW::Agent* agent)
-    {
-        if (!agent || !agent->GetIsLivingType())
-            return false;
-        return std::ranges::all_of(characteristics, [living = agent->GetAsAgentLiving()](const auto& c){ return !c || c->check(*living);} );
-    });
+    CharacteristicContext context;
+    int matched = 0;
+    int pending = 0;
+    for (const auto* agent : *agents) {
+        const auto* living = agent ? agent->GetAsAgentLiving() : nullptr;
+        if (!living) continue;
+        const auto match = evaluateAllCharacteristics(characteristics, *living, context);
+        if (!match.has_value()) ++pending;
+        if (match != true) continue;
+        ++matched;
+        if (matched > count || (matched == count && (comp == ComparisonOperator::GreaterOrEqual || comp == ComparisonOperator::Less)))
+            return compare(matched, comp, count);
+    }
 
-    return compare(actualCount, comp, count);
+    // An unresolved name can still invalidate an exact or upper-bound count.
+    if (pending && comp == ComparisonOperator::NotEquals) return count < matched || count > matched + pending;
+    return compare(matched, comp, count) && (!pending || compare(matched + pending, comp, count));
 }
 bool AgentWithCharacteristicsCountCondition::drawSettings()
 {
@@ -2041,19 +2051,10 @@ void QuestHasStateCondition::serialize(OutputStream& stream) const
 bool QuestHasStateCondition::check() const
 {
     const auto quest = QuestInfo::getInstance().getQuest(name);
-
-    switch (status)
-    {
-        case QuestStatus::NotStarted:
-            return !quest.has_value();
-        case QuestStatus::Running:
-            return quest && !GW::QuestMgr::GetQuest(quest->id)->IsCompleted();
-        case QuestStatus::Completed:
-            return quest && GW::QuestMgr::GetQuest(quest->id)->IsCompleted();
-        case QuestStatus::Failed:
-            return false;
-    }
-    return false;
+    if (!quest) return status == QuestStatus::NotStarted;
+    auto* entry = GW::QuestMgr::GetQuest(quest->id);
+    if (!entry) return false;
+    return entry->IsCompleted() ? status == QuestStatus::Completed : status == QuestStatus::Running;
 }
 bool QuestHasStateCondition::drawSettings()
 {

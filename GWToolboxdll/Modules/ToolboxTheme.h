@@ -1,5 +1,7 @@
 #pragma once
 
+#include <vector>
+
 #include <ToolboxUIElement.h>
 
 #include <Color.h>
@@ -55,7 +57,7 @@ public:
 
     void SaveUILayout();
     void LoadUILayout();
-    [[nodiscard]] bool LastSaveSucceeded() const { return last_save_succeeded_; }
+    [[nodiscard]] const std::vector<std::string>& LastSaveErrors() const { return last_save_errors_; }
 
     void ApplyWindowSettings(ImGuiWindow* window) const;
 
@@ -71,8 +73,8 @@ private:
     ImGuiStyle ini_style;
     bool layout_dirty = false;
     bool imgui_style_loaded = false;
-    bool last_load_succeeded_ = true;
-    bool last_save_succeeded_ = true;
+    std::string last_load_error_;
+    std::vector<std::string> last_save_errors_;
 
     std::map<std::string, WindowLayout> layout;
 

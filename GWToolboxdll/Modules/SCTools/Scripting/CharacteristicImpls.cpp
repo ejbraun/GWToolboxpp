@@ -28,27 +28,23 @@ namespace {
         const float health_regen_per_second = agent.max_hp * agent.hp_pips;
         return (int)std::ceil(health_regen_per_second / 2.f); // 1 pip = 2 health per second
     }
-    float angleToAgent(const GW::AgentLiving& centerAgent, const GW::AgentLiving& positionedAgent, ReferenceFrame refFrame)
+    std::optional<float> angleToAgent(const GW::AgentLiving& centerAgent, const GW::AgentLiving& positionedAgent, ReferenceFrame refFrame)
     {
-        const auto removeZ = [](const GW::Vec3f& v) { return GW::Vec2f{v.x, v.y}; };
+        auto forwards = GW::Vec2f{centerAgent.rotation_cos, centerAgent.rotation_sin};
+        if (refFrame == ReferenceFrame::Camera) {
+            const auto* camera = GW::CameraMgr::GetCamera();
+            if (!camera) return std::nullopt;
+            const auto view = camera->look_at_target - camera->position;
+            forwards = {view.x, view.y};
+        }
+        if (GW::GetSquaredNorm(forwards) < eps) return std::nullopt;
         if (GW::GetSquareDistance(centerAgent.pos, positionedAgent.pos) < eps) return 0.f;
 
-        const auto angleBetweenNormalizedVectors = [](GW::Vec2f a, GW::Vec2f b){ return std::acos(a.x * b.x + a.y * b.y); };
+        forwards = GW::Normalize(forwards);
+        const auto toTarget = GW::Normalize(GW::Vec2f{positionedAgent.pos.x - centerAgent.pos.x, positionedAgent.pos.y - centerAgent.pos.y});
+        const auto dot = std::clamp(forwards.x * toTarget.x + forwards.y * toTarget.y, -1.f, 1.f);
         constexpr auto radiansToDegree = 180.f / 3.141592741f;
-
-        if (refFrame == ReferenceFrame::Player) {        
-            const auto forwards = GW::Normalize(GW::Vec2f{centerAgent.rotation_cos, centerAgent.rotation_sin});
-            const auto toTarget = GW::Normalize(GW::Vec2f{positionedAgent.pos.x - centerAgent.pos.x, positionedAgent.pos.y - centerAgent.pos.y});
-            return angleBetweenNormalizedVectors(forwards, toTarget) * radiansToDegree;
-        }
-        else
-        {
-            const auto camera = GW::CameraMgr::GetCamera();
-            if (!camera) return 0.f;
-            const auto forwards = GW::Normalize(removeZ(camera->look_at_target - camera->position));
-            const auto toTarget = GW::Normalize(GW::Vec2f{positionedAgent.pos.x - centerAgent.pos.x, positionedAgent.pos.y - centerAgent.pos.y});
-            return angleBetweenNormalizedVectors(forwards, toTarget) * radiansToDegree;
-        }
+        return std::acos(dot) * radiansToDegree;
     }
 
     bool skillTypeMatches(SkillType conditioned, GW::Constants::SkillType actual) 
@@ -91,6 +87,34 @@ namespace {
     }
 }
 
+const GW::AgentLiving* CharacteristicContext::player()
+{
+    if (!currentPlayer) currentPlayer = GW::Agents::GetControlledCharacter();
+    return *currentPlayer;
+}
+
+const GW::AgentLiving* CharacteristicContext::target()
+{
+    if (!currentTarget) currentTarget = GW::Agents::GetTargetAsAgentLiving();
+    return *currentTarget;
+}
+
+const std::vector<const GW::AgentLiving*>& CharacteristicContext::withModel(const uint16_t modelId)
+{
+    for (const auto& [id, matches] : models) {
+        if (id == modelId) return matches;
+    }
+    auto& [id, matches] = models.emplace_back();
+    id = modelId;
+    if (const auto* agents = GW::Agents::GetAgentArray()) {
+        for (const auto* agent : *agents) {
+            const auto* living = agent ? agent->GetAsAgentLiving() : nullptr;
+            if (living && living->player_number == modelId) matches.push_back(living);
+        }
+    }
+    return matches;
+}
+
 /// ------------- PositionCharacteristic -------------
 PositionCharacteristic::PositionCharacteristic()
 {
@@ -109,7 +133,7 @@ void PositionCharacteristic::serialize(OutputStream& stream) const
 
     stream << position.x << position.y << distance << comp;
 }
-bool PositionCharacteristic::check(const GW::AgentLiving& agent) const
+std::optional<bool> PositionCharacteristic::evaluate(const GW::AgentLiving& agent, CharacteristicContext&) const
 {
     return compare(GW::GetDistance(position, agent.pos), comp, distance);
 }
@@ -141,7 +165,7 @@ void PositionPolygonCharacteristic::serialize(OutputStream& stream) const
     writePositions(stream, polygon);
     stream << comp;
 }
-bool PositionPolygonCharacteristic::check(const GW::AgentLiving& agent) const
+std::optional<bool> PositionPolygonCharacteristic::evaluate(const GW::AgentLiving& agent, CharacteristicContext&) const
 {
     if (polygon.size() < 3u) return false;
     const auto isWithin = pointIsInsidePolygon(agent.pos, polygon);
@@ -167,9 +191,9 @@ void DistanceToPlayerCharacteristic::serialize(OutputStream& stream) const
 
     stream << distance << comp;
 }
-bool DistanceToPlayerCharacteristic::check(const GW::AgentLiving& agent) const
+std::optional<bool> DistanceToPlayerCharacteristic::evaluate(const GW::AgentLiving& agent, CharacteristicContext& context) const
 {
-    const auto player = GW::Agents::GetControlledCharacter();
+    const auto* player = context.player();
     if (!player) return false;
 
     return compare(GW::GetDistance(player->pos, agent.pos), comp, distance);
@@ -196,9 +220,9 @@ void DistanceToTargetCharacteristic::serialize(OutputStream& stream) const
 
     stream << distance << comp;
 }
-bool DistanceToTargetCharacteristic::check(const GW::AgentLiving& agent) const
+std::optional<bool> DistanceToTargetCharacteristic::evaluate(const GW::AgentLiving& agent, CharacteristicContext& context) const
 {
-    const auto target = GW::Agents::GetTargetAsAgentLiving();
+    const auto* target = context.target();
     if (!target) return false;
 
     return compare(GW::GetDistance(target->pos, agent.pos), comp, distance);
@@ -225,21 +249,14 @@ void DistanceToModelIdCharacteristic::serialize(OutputStream& stream) const
 
     stream << modelId << distance << comp;
 }
-bool DistanceToModelIdCharacteristic::check(const GW::AgentLiving& reference) const
+std::optional<bool> DistanceToModelIdCharacteristic::evaluate(const GW::AgentLiving& reference, CharacteristicContext& context) const
 {
-    const auto agents = GW::Agents::GetAgentArray();
-    if (!agents) return false;
-
-    auto minDistance = std::numeric_limits<float>::max();
-    for (const auto& agent : *agents) 
-    {
-        if (!agent || !agent->GetIsLivingType()) continue;
-        const auto living = agent->GetAsAgentLiving();
-        if (living->player_number != (uint16_t)modelId) continue;
-        minDistance = std::min(minDistance, GW::GetDistance(reference.pos, living->pos));
-    }
-
-    return compare(minDistance, comp, distance);
+    const auto& matches = context.withModel(modelId);
+    if (matches.empty()) return false;
+    auto nearest = std::numeric_limits<float>::max();
+    for (const auto* living : matches)
+        nearest = std::min(nearest, GW::GetSquareDistance(reference.pos, living->pos));
+    return compare(std::sqrt(nearest), comp, distance);
 }
 void DistanceToModelIdCharacteristic::drawSettings()
 {
@@ -265,7 +282,7 @@ void ClassCharacteristic::serialize(OutputStream& stream) const
 
     stream << primary << secondary << comp;
 }
-bool ClassCharacteristic::check(const GW::AgentLiving& agent) const
+std::optional<bool> ClassCharacteristic::evaluate(const GW::AgentLiving& agent, CharacteristicContext&) const
 {
     const auto correctClass = (primary == Class::Any || primary == (Class)agent.primary) && (secondary == Class::Any || secondary == (Class)agent.secondary);
     return (comp == IsIsNot::Is) == correctClass;
@@ -296,10 +313,11 @@ void NameCharacteristic::serialize(OutputStream& stream) const
     writeStringWithSpaces(stream, name);
     stream << comp;
 }
-bool NameCharacteristic::check(const GW::AgentLiving& agent) const
+std::optional<bool> NameCharacteristic::evaluate(const GW::AgentLiving& agent, CharacteristicContext&) const
 {
-    const auto correctName = !name.empty() && InstanceInfo::getInstance().getDecodedAgentName(agent.agent_id).contains(name);
-    return (comp == IsIsNot::Is) == correctName;
+    const auto match = InstanceInfo::getInstance().matchesAgentName(agent, name);
+    if (!match.has_value()) return std::nullopt;
+    return (comp == IsIsNot::Is) == *match;
 }
 void NameCharacteristic::drawSettings()
 {
@@ -321,7 +339,7 @@ void HPCharacteristic::serialize(OutputStream& stream) const
 
     stream << hp << comp;
 }
-bool HPCharacteristic::check(const GW::AgentLiving& agent) const
+std::optional<bool> HPCharacteristic::evaluate(const GW::AgentLiving& agent, CharacteristicContext&) const
 {
     return compare(100.f * agent.hp, comp, hp);
 }
@@ -347,7 +365,7 @@ void HPRegenCharacteristic::serialize(OutputStream& stream) const
 
     stream << hpRegen << comp;
 }
-bool HPRegenCharacteristic::check(const GW::AgentLiving& agent) const
+std::optional<bool> HPRegenCharacteristic::evaluate(const GW::AgentLiving& agent, CharacteristicContext&) const
 {
     const auto pips = GetHealthRegenPips(agent);
     return compare(pips, comp, hpRegen);
@@ -374,7 +392,7 @@ void SpeedCharacteristic::serialize(OutputStream& stream) const
 
     stream << speed << comp;
 }
-bool SpeedCharacteristic::check(const GW::AgentLiving& agent) const
+std::optional<bool> SpeedCharacteristic::evaluate(const GW::AgentLiving& agent, CharacteristicContext&) const
 {
     return compare(GW::GetNorm(agent.velocity), comp, speed);
 }
@@ -400,7 +418,7 @@ void WeaponTypeCharacteristic::serialize(OutputStream& stream) const
 
     stream << weapon << comp;
 }
-bool WeaponTypeCharacteristic::check(const GW::AgentLiving& agent) const
+std::optional<bool> WeaponTypeCharacteristic::evaluate(const GW::AgentLiving& agent, CharacteristicContext&) const
 {
     const auto correctWeapon = checkWeaponType(weapon, agent.weapon_type);
     return (comp == IsIsNot::Is) == correctWeapon;
@@ -425,7 +443,7 @@ void ModelCharacteristic::serialize(OutputStream& stream) const
 
     stream << modelId << comp;
 }
-bool ModelCharacteristic::check(const GW::AgentLiving& agent) const
+std::optional<bool> ModelCharacteristic::evaluate(const GW::AgentLiving& agent, CharacteristicContext&) const
 {
     return compare(agent.player_number, comp, (uint16_t)modelId);
 }
@@ -449,38 +467,28 @@ void AllegianceCharacteristic::serialize(OutputStream& stream) const
 
     stream << agentType << comp;
 }
-bool AllegianceCharacteristic::check(const GW::AgentLiving& agent) const
+std::optional<bool> AllegianceCharacteristic::evaluate(const GW::AgentLiving& agent, CharacteristicContext& context) const
 {
-    const auto player = GW::Agents::GetControlledCharacter();
-    const auto info = GW::PartyMgr::GetPartyInfo();
-    if (!player || !info) return false;
-        
-    const auto hasCorrectType = [&] {
-        switch (agentType) 
-        {
-            case AgentType::Any:
-                return true;
-            case AgentType::Self:
-                return player && agent.agent_id == player->agent_id;
-            case AgentType::PartyMember:
-                if (agent.agent_id == player->agent_id) return false;
-                if (agent.IsPlayer()) return true;
-                for (const auto& hero : info->heroes)
-                    if (agent.agent_id == hero.agent_id) return true;
-                for (const auto& henchman : info->henchmen)
-                    if (agent.agent_id == henchman.agent_id) return true;
-                return false;
-            case AgentType::Friendly:
-                if (agent.agent_id == player->agent_id) return false;
-                return agent.allegiance != GW::Constants::Allegiance::Enemy;
-            case AgentType::Hostile:
-                return agent.allegiance == GW::Constants::Allegiance::Enemy;
-            default:
-                return false;
-        }
-    }();
+    if (agentType == AgentType::Hostile) return compare(agent.allegiance, comp, GW::Constants::Allegiance::Enemy);
+    if (agentType == AgentType::Any) return comp == IsIsNot::Is;
 
-    return hasCorrectType == (comp == IsIsNot::Is);
+    const auto* player = context.player();
+    if (!player) return false;
+    const auto self = agent.agent_id == player->agent_id;
+    if (agentType == AgentType::Self) return self == (comp == IsIsNot::Is);
+    if (agentType == AgentType::Friendly) {
+        const auto friendly = !self && agent.allegiance != GW::Constants::Allegiance::Enemy;
+        return friendly == (comp == IsIsNot::Is);
+    }
+    if (agentType != AgentType::PartyMember) return false;
+
+    const auto* info = GW::PartyMgr::GetPartyInfo();
+    if (!info) return false;
+    const auto sameAgent = [&](const auto& member) { return member.agent_id == agent.agent_id; };
+    const auto member = !self && (agent.IsPlayer()
+        ? std::ranges::any_of(info->players, [&](const auto& p) { return p.login_number == agent.login_number; })
+        : std::ranges::any_of(info->heroes, sameAgent) || std::ranges::any_of(info->henchmen, sameAgent));
+    return member == (comp == IsIsNot::Is);
 }
 void AllegianceCharacteristic::drawSettings()
 {
@@ -502,7 +510,7 @@ void StatusCharacteristic::serialize(OutputStream& stream) const
 
     stream << status << comp << skillType;
 }
-bool StatusCharacteristic::check(const GW::AgentLiving& agent) const
+std::optional<bool> StatusCharacteristic::evaluate(const GW::AgentLiving& agent, CharacteristicContext&) const
 {
     const auto hasCorrectStatus = [&] {
         switch (status) {
@@ -538,8 +546,8 @@ bool StatusCharacteristic::check(const GW::AgentLiving& agent) const
                 {
                     if (!agent.GetIsCasting() || agent.skill == 0) 
                         return false;
-                    const auto type = GW::SkillbarMgr::GetSkillConstantData((GW::Constants::SkillID)agent.skill)->type;
-                    return skillTypeMatches(skillType, type);
+                    const auto* data = GW::SkillbarMgr::GetSkillConstantData(static_cast<GW::Constants::SkillID>(agent.skill));
+                    return data && skillTypeMatches(skillType, data->type);
                 }
             }    
             default:
@@ -573,7 +581,7 @@ void SkillCharacteristic::serialize(OutputStream& stream) const
 
     stream << skill << comp;
 }
-bool SkillCharacteristic::check(const GW::AgentLiving& agent) const
+std::optional<bool> SkillCharacteristic::evaluate(const GW::AgentLiving& agent, CharacteristicContext&) const
 {
     return compare(agent.skill, comp, (uint16_t)skill);
 }
@@ -597,7 +605,7 @@ void BondCharacteristic::serialize(OutputStream& stream) const
 
     stream << skill << comp;
 }
-bool BondCharacteristic::check(const GW::AgentLiving& agent) const
+std::optional<bool> BondCharacteristic::evaluate(const GW::AgentLiving& agent, CharacteristicContext&) const
 {
     const auto bonds = GW::Effects::GetPlayerBuffs();
     if (!bonds) return false;
@@ -625,11 +633,12 @@ void AngleToPlayerForwardCharacteristic::serialize(OutputStream& stream) const
 
     stream << angle << comp;
 }
-bool AngleToPlayerForwardCharacteristic::check(const GW::AgentLiving& agent) const
+std::optional<bool> AngleToPlayerForwardCharacteristic::evaluate(const GW::AgentLiving& agent, CharacteristicContext& context) const
 {
-    const auto player = GW::Agents::GetControlledCharacter();
+    const auto* player = context.player();
     if (!player) return false;
-    return compare(angleToAgent(*player, agent, ReferenceFrame::Player), comp, angle);
+    const auto actual = angleToAgent(*player, agent, ReferenceFrame::Player);
+    return actual && compare(*actual, comp, angle);
 }
 void AngleToPlayerForwardCharacteristic::drawSettings()
 {
@@ -653,11 +662,12 @@ void AngleToCameraForwardCharacteristic::serialize(OutputStream& stream) const
 
     stream << angle << comp;
 }
-bool AngleToCameraForwardCharacteristic::check(const GW::AgentLiving& agent) const
+std::optional<bool> AngleToCameraForwardCharacteristic::evaluate(const GW::AgentLiving& agent, CharacteristicContext& context) const
 {
-    const auto player = GW::Agents::GetControlledCharacter();
+    const auto* player = context.player();
     if (!player) return false;
-    return compare(angleToAgent(*player, agent, ReferenceFrame::Camera), comp, angle);
+    const auto actual = angleToAgent(*player, agent, ReferenceFrame::Camera);
+    return actual && compare(*actual, comp, angle);
 }
 void AngleToCameraForwardCharacteristic::drawSettings()
 {
@@ -680,15 +690,14 @@ void IsStoredTargetCharacteristic::serialize(OutputStream& stream) const
 
     stream << comp << idRestrictionType << idRestriction;
 }
-bool IsStoredTargetCharacteristic::check(const GW::AgentLiving& agent) const
+std::optional<bool> IsStoredTargetCharacteristic::evaluate(const GW::AgentLiving& agent, CharacteristicContext&) const
 {
     const auto& instanceInfo = InstanceInfo::getInstance();
-    const auto actual = instanceInfo.isStoredTarget(agent);
-    const auto fulfillsStoredTargetReq = actual == (comp == IsIsNot::Is);
-    if (idRestrictionType == IdRestriction::Any || !fulfillsStoredTargetReq) return fulfillsStoredTargetReq;
+    if (idRestrictionType == IdRestriction::Any)
+        return instanceInfo.isStoredTarget(agent) == (comp == IsIsNot::Is);
 
-    const auto stored = instanceInfo.retrieveTarget(idRestriction);
-    return stored && stored->agent_id == agent.agent_id;
+    const auto* stored = instanceInfo.retrieveTarget(idRestriction);
+    return (stored && stored->agent_id == agent.agent_id) == (comp == IsIsNot::Is);
 }
 void IsStoredTargetCharacteristic::drawSettings()
 {
@@ -724,10 +733,12 @@ void NegationCharacteristic::serialize(OutputStream& stream) const
 
     stream.writeSeparator(3);
 }
-bool NegationCharacteristic::check(const GW::AgentLiving& agent) const
+std::optional<bool> NegationCharacteristic::evaluate(const GW::AgentLiving& agent, CharacteristicContext& context) const
 {
     if (!agent.GetIsLivingType() || !characteristic) return false;
-    return !characteristic->check(*agent.GetAsAgentLiving());
+    const auto match = characteristic->evaluate(agent, context);
+    if (!match.has_value()) return std::nullopt;
+    return !*match;
 }
 void NegationCharacteristic::drawSettings()
 {
@@ -785,11 +796,16 @@ void DisjunctionCharacteristic::serialize(OutputStream& stream) const
         stream.writeSeparator(3);
     }
 }
-bool DisjunctionCharacteristic::check(const GW::AgentLiving& agent) const
+std::optional<bool> DisjunctionCharacteristic::evaluate(const GW::AgentLiving& agent, CharacteristicContext& context) const
 {
-    return std::ranges::any_of(characteristics, [&agent](const auto& c) {
-        return c && c->check(agent);
-    });
+    std::optional<bool> result = false;
+    for (const auto& c : characteristics) {
+        if (!c) continue;
+        const auto match = c->evaluate(agent, context);
+        if (match == true) return true;
+        if (!match.has_value()) result.reset();
+    }
+    return result;
 }
 void DisjunctionCharacteristic::drawSettings()
 {
@@ -867,11 +883,34 @@ void ConjunctionCharacteristic::serialize(OutputStream& stream) const
         stream.writeSeparator(3);
     }
 }
-bool ConjunctionCharacteristic::check(const GW::AgentLiving& agent) const
+std::optional<bool> evaluateAllCharacteristics(const std::vector<CharacteristicPtr>& characteristics, const GW::AgentLiving& agent, CharacteristicContext& context)
 {
-    return std::ranges::all_of(characteristics, [&agent](const auto& c) {
-        return !c || c->check(agent);
-    });
+    // Reject cheap mismatches before starting asynchronous decodes or scanning for model IDs.
+    const auto expensive = [](const Characteristic& c) {
+        const auto type = c.type();
+        return type == CharacteristicType::Name || type == CharacteristicType::DistanceToModelId;
+    };
+    bool deferred = false;
+    std::optional<bool> result = true;
+    for (const auto secondPass : {false, true}) {
+        if (secondPass && !deferred) break;
+        for (const auto& c : characteristics) {
+            if (!c) continue;
+            if (expensive(*c) != secondPass) {
+                deferred = true;
+                continue;
+            }
+            const auto match = c->evaluate(agent, context);
+            if (match == false) return false;
+            if (!match.has_value()) result.reset();
+        }
+    }
+    return result;
+}
+
+std::optional<bool> ConjunctionCharacteristic::evaluate(const GW::AgentLiving& agent, CharacteristicContext& context) const
+{
+    return evaluateAllCharacteristics(characteristics, agent, context);
 }
 void ConjunctionCharacteristic::drawSettings()
 {

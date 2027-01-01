@@ -301,7 +301,7 @@ namespace {
 
     constexpr auto chat_tab_syntax = "'/chat [all|guild|team|trade|alliance|whisper]' open chat channel.";
     constexpr auto dialog_syntax = "'/dialog [dialog_id]' (e.g. '/dialog 0x184') sends a dialog id to the current NPC you're talking to.\n"
-                                   "'/dailog take' automatically takes the first available quest/reward from the NPC you're talking to.";
+                                   "'/dialog take' or '/dialog 0' takes the first available quest, reward or bounty from the current NPC.";
     constexpr auto dropbuff_syntax = "'/dropbuff [skill_id]' drops the first instance of an upkept skill/buff";
     constexpr auto dropitem_syntax = "'/dropitem <model_id> [quantity]' drops items from your inventory matching the model id.\n"
                                      "Without a quantity, every matching stack is dropped.";

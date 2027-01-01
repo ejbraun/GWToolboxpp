@@ -51,7 +51,7 @@ namespace {
         std::string display_name{};
     };
 
-    enum class PendingActionType { SaveAs, SaveTarget, SaveCurrent, LogoutSave, Load, SaveGlobal, LoadGlobal, CharacterChanged, LoadGuildWarsOnly };
+    enum class PendingActionType { SaveAs, SaveTarget, SaveCurrent, SaveToolbox, LogoutSave, Load, SaveGlobal, LoadGlobal, CharacterChanged, LoadGuildWarsOnly };
 
     struct PendingAction {
         PendingActionType type = PendingActionType::Load;
@@ -122,7 +122,7 @@ namespace {
     std::string ProfileName(const std::filesystem::path& profile)
     {
         const auto normalized = NormalizeProfile(profile);
-        return normalized.empty() ? "default" : normalized.string();
+        return normalized.empty() ? "default" : FilePersistence::PathText(normalized);
     }
 
     bool SamePath(const std::filesystem::path& left, const std::filesystem::path& right)
@@ -180,12 +180,12 @@ namespace {
     {
         std::string buffer;
         if (glz::write<glz::opts{.prettify = true}>(value, buffer)) {
-            error = std::format("Failed to serialise '{}'", path.filename().string());
+            error = std::format("Failed to serialise '{}'", FilePersistence::PathText(path));
             return false;
         }
         const FilePersistence::ScopedConfigLock config_lock;
         if (!config_lock.Acquired()) {
-            error = config_lock.Error();
+            error = std::format("Cannot lock '{}' for writing: {}", FilePersistence::PathText(path), config_lock.Error());
             return false;
         }
         return FilePersistence::WriteIfChanged(path, buffer, error);
@@ -277,7 +277,12 @@ namespace {
         const auto directory = ProfileDirectory(profile);
         const auto path = directory / profile_manifest_filename;
         config_profiles_json::ProfileManifest manifest;
-        if (std::filesystem::exists(path)) ReadJson(path, manifest);
+        std::error_code ec;
+        if (std::filesystem::exists(path, ec)) ReadJson(path, manifest);
+        if (ec) {
+            warnings.push_back(std::format("Unable to inspect '{}' (Windows error {})", FilePersistence::PathText(path), ec.value()));
+            return false;
+        }
         if (manifest.created_at.empty()) manifest.created_at = IsoTimestamp();
         manifest.version = 1;
         manifest.name = ProfileName(profile);
@@ -290,8 +295,7 @@ namespace {
         }
         std::string error;
         if (WriteJsonAtomic(path, manifest, error)) return true;
-        warnings.push_back(error);
-        Log::Error("%s", error.c_str());
+        warnings.push_back(std::move(error));
         return false;
     }
 
@@ -346,14 +350,23 @@ namespace {
 
     bool CopyProfileFiles(const std::filesystem::path& source, const std::filesystem::path& destination)
     {
-        if (SamePath(source, destination) || !std::filesystem::exists(source)) return true;
-        const FilePersistence::ScopedConfigLock config_lock(10000);
-        if (!config_lock.Acquired()) {
-            warnings.push_back(config_lock.Error());
+        if (SamePath(source, destination)) return true;
+        std::error_code ec;
+        if (!std::filesystem::exists(source, ec)) {
+            if (!ec) return true;
+            warnings.push_back(std::format("Unable to inspect '{}' (Windows error {})", FilePersistence::PathText(source), ec.value()));
             return false;
         }
-        std::error_code ec;
+        const FilePersistence::ScopedConfigLock config_lock(10000);
+        if (!config_lock.Acquired()) {
+            warnings.push_back(std::format("Cannot lock '{}' for profile copy: {}", FilePersistence::PathText(destination), config_lock.Error()));
+            return false;
+        }
         std::filesystem::create_directories(destination, ec);
+        if (ec) {
+            warnings.push_back(std::format("Unable to create '{}' (Windows error {})", FilePersistence::PathText(destination), ec.value()));
+            return false;
+        }
         for (std::filesystem::recursive_directory_iterator it(source, ec), end; it != end && !ec; it.increment(ec)) {
             const auto relative = std::filesystem::relative(it->path(), source, ec);
             if (ec) break;
@@ -368,14 +381,8 @@ namespace {
             else if (it->is_regular_file(ec)) {
                 std::filesystem::create_directories(target.parent_path(), ec);
                 if (ec) break;
-                std::ifstream file(it->path(), std::ios::binary);
-                const auto buffer = std::string(std::istreambuf_iterator(file), {});
-                if (!file || file.bad()) {
-                    warnings.push_back(std::format("Failed to read profile file '{}'", it->path().string()));
-                    return false;
-                }
-                std::string error;
-                if (!FilePersistence::AtomicWrite(target, buffer, error)) {
+                std::string buffer, error;
+                if (!FilePersistence::ReadFileBytes(it->path(), buffer, &error) || !FilePersistence::AtomicWrite(target, buffer, error)) {
                     warnings.push_back(std::move(error));
                     return false;
                 }
@@ -383,11 +390,13 @@ namespace {
             if (ec) break;
         }
         if (!ec) {
-            if (ExtendedSettings::CopyProfile(source, destination)) return true;
-            warnings.emplace_back("Unable to copy profile settings in GWTBExtended.json");
+            std::string error;
+            if (ExtendedSettings::CopyProfile(source, destination, &error)) return true;
+            warnings.push_back(std::move(error));
             return false;
         }
-        warnings.push_back(std::format("Failed to copy profile files: {}", ec.message()));
+        warnings.push_back(std::format("Unable to copy profile '{}' to '{}' (Windows error {})",
+                                       FilePersistence::PathText(source), FilePersistence::PathText(destination), ec.value()));
         return false;
     }
 
@@ -430,7 +439,7 @@ namespace {
         std::filesystem::create_directories(ConfigsDirectory(), ec);
         for (const auto& entry : std::filesystem::directory_iterator(ConfigsDirectory(), ec)) {
             if (!entry.is_directory(ec) || _wcsicmp(entry.path().filename().c_str(), L"default") == 0) continue;
-            ProfileSummary summary{entry.path().filename(), entry.path().filename().string()};
+            ProfileSummary summary{entry.path().filename(), FilePersistence::PathText(entry.path().filename())};
             config_profiles_json::ProfileManifest manifest;
             if (ReadJson(entry.path() / profile_manifest_filename, manifest) && !manifest.name.empty()) summary.display_name = manifest.name;
             profiles.push_back(std::move(summary));
@@ -446,10 +455,26 @@ namespace {
         return GuildWarsSettingsModule::LoadSettingsFromFile(snapshot, status);
     }
 
-    void FinishRenderFailure(const std::string& message)
+    void ReportSaveResult(const bool saved)
+    {
+        if (saved && warnings.empty()) {
+            Log::Info("%s", status_message.c_str());
+            return;
+        }
+        for (const auto& warning : warnings) Log::Log("[Error] [Profile save] %s", warning.c_str());
+        if (warnings.empty()) Log::Warning("%s", status_message.c_str());
+        else Log::Warning("%s See Toolbox Settings > Config Profiles > Profile warnings.", status_message.c_str());
+        Log::FlushFile();
+    }
+
+    void FinishRenderFailure(const std::string& message, const bool saving = false)
     {
         status_message = message;
-        Log::Error("%s", status_message.c_str());
+        if (saving) {
+            warnings.push_back(message);
+            ReportSaveResult(false);
+        }
+        else Log::Error("%s", status_message.c_str());
         processing = false;
     }
 
@@ -495,7 +520,7 @@ namespace {
         StagedOperation operation;
         operation.action = std::move(action);
         operation.profile = profile;
-        operation.toolbox_saved = !GWToolbox::SaveSettings().empty();
+        operation.toolbox_saved = !GWToolbox::SaveSettings(&warnings).empty();
         StageForGameThread(std::move(operation));
     }
 
@@ -507,7 +532,7 @@ namespace {
 
         auto toolbox_saved = false;
         if (SamePath(profile, NormalizeProfile(Resources::GetSettingsFolderName()))) {
-            toolbox_saved = !GWToolbox::SaveSettings().empty();
+            toolbox_saved = !GWToolbox::SaveSettings(&warnings).empty();
         }
         else {
             warnings.emplace_back("The active profile changed before its logout save could run; Toolbox settings were not written to the wrong profile.");
@@ -524,8 +549,7 @@ namespace {
         const auto manifest_saved = WriteManifest(profile);
         const auto saved = toolbox_saved && game_saved && manifest_saved;
         status_message = std::format("Saved profile '{}' after logout{}.", ProfileName(profile), saved ? "" : " with warnings");
-        if (saved) Log::Info("%s", status_message.c_str());
-        else Log::Warning("%s", status_message.c_str());
+        ReportSaveResult(saved);
         processing = false;
         logout_save_queued = false;
         RefreshProfiles();
@@ -543,22 +567,22 @@ namespace {
         }
         warnings.clear();
         if (!CopyProfileFiles(ProfileDirectory(source_profile), ProfileDirectory(profile))) {
-            FinishRenderFailure(std::format("Unable to copy settings into profile '{}'.", ProfileName(profile)));
+            FinishRenderFailure(std::format("Unable to copy settings into profile '{}'.", ProfileName(profile)), true);
             return;
         }
         if (!GWToolbox::SetSettingsFolder(profile)) {
             active_profile = NormalizeProfile(Resources::GetSettingsFolderName());
-            FinishRenderFailure(std::format("Unable to open profile '{}' for saving.", ProfileName(profile)));
+            FinishRenderFailure(std::format("Unable to open profile '{}' for saving.", ProfileName(profile)), true);
             return;
         }
-        const auto toolbox_saved = !GWToolbox::SaveSettings().empty();
+        const auto toolbox_saved = !GWToolbox::SaveSettings(&warnings).empty();
         const auto restored = GWToolbox::SetSettingsFolder(source_profile);
         active_profile = NormalizeProfile(Resources::GetSettingsFolderName());
         if (!restored) {
             FinishRenderFailure(std::format(
                 "Saved profile '{}', but could not restore active profile '{}'.",
                 ProfileName(profile),
-                ProfileName(source_profile)));
+                ProfileName(source_profile)), true);
             RefreshProfiles();
             return;
         }
@@ -580,7 +604,7 @@ namespace {
         operation.action = std::move(action);
         operation.profile = profile;
         operation.source_profile = source_profile;
-        operation.toolbox_saved = !GWToolbox::SaveSettings().empty();
+        operation.toolbox_saved = !GWToolbox::SaveSettings(&warnings).empty();
         StageForGameThread(std::move(operation));
     }
 
@@ -607,7 +631,12 @@ namespace {
         status_message = succeeded
             ? std::format("Global settings {}.", saving ? "saved" : "loaded")
             : std::format("Unable to {} global settings: {}", saving ? "save" : "load", error);
-        if (succeeded) Log::Info("%s", status_message.c_str());
+        if (saving) {
+            warnings.clear();
+            if (!succeeded) warnings.push_back(error);
+            ReportSaveResult(succeeded);
+        }
+        else if (succeeded) Log::Info("%s", status_message.c_str());
         else Log::Error("%s", status_message.c_str());
         processing = false;
     }
@@ -655,10 +684,14 @@ namespace {
 
     void RecordGameFailure(const StagedOperation& operation, const bool saving)
     {
-        if (operation.game_succeeded || operation.game_status.empty()) return;
+        if (operation.game_succeeded) return;
+        if (saving && operation.game_status.empty()) {
+            warnings.emplace_back("Unable to save GuildWarsSettings.json");
+            return;
+        }
+        if (operation.game_status.empty()) return;
         warnings.push_back(operation.game_status);
-        if (saving) Log::Error("%s", operation.game_status.c_str());
-        else Log::Warning("%s", operation.game_status.c_str());
+        if (!saving) Log::Warning("%s", operation.game_status.c_str());
     }
 
     void FinalizeSaveCurrent(const StagedOperation& operation)
@@ -668,8 +701,7 @@ namespace {
         active_profile = operation.profile;
         const auto saved = operation.toolbox_saved && operation.game_succeeded && manifest_saved;
         status_message = std::format("Saved profile '{}'{}.", ProfileName(operation.profile), saved ? "" : " with warnings");
-        if (saved) Log::Info("%s", status_message.c_str());
-        else Log::Warning("%s", status_message.c_str());
+        ReportSaveResult(saved);
         processing = false;
         RefreshProfiles();
     }
@@ -683,8 +715,7 @@ namespace {
             "Saved profile '{}' without changing the active profile{}.",
             ProfileName(operation.profile),
             saved ? "" : " (with warnings)");
-        if (saved) Log::Info("%s", status_message.c_str());
-        else Log::Warning("%s", status_message.c_str());
+        ReportSaveResult(saved);
         processing = false;
         RefreshProfiles();
     }
@@ -695,29 +726,28 @@ namespace {
         const auto source_manifest_saved = WriteManifest(operation.source_profile);
         if (!(operation.toolbox_saved && operation.game_succeeded && source_manifest_saved)) {
             status_message = std::format("Unable to save active profile '{}' before Save As.", ProfileName(operation.source_profile));
-            Log::Warning("%s", status_message.c_str());
+            ReportSaveResult(false);
             processing = false;
             RefreshProfiles();
             return;
         }
         warnings.clear();
         if (!CopyProfileFiles(ProfileDirectory(operation.source_profile), ProfileDirectory(operation.profile))) {
-            FinishRenderFailure(std::format("Unable to copy settings into profile '{}'.", ProfileName(operation.profile)));
+            FinishRenderFailure(std::format("Unable to copy settings into profile '{}'.", ProfileName(operation.profile)), true);
             return;
         }
         if (!GWToolbox::SetSettingsFolder(operation.profile)) {
-            FinishRenderFailure(std::format("Unable to open profile '{}'.", ProfileName(operation.profile)));
+            FinishRenderFailure(std::format("Unable to open profile '{}'.", ProfileName(operation.profile)), true);
             return;
         }
-        const auto toolbox_saved = !GWToolbox::SaveSettings().empty();
+        const auto toolbox_saved = !GWToolbox::SaveSettings(&warnings).empty();
         const auto manifest_saved = WriteManifest(operation.profile);
         active_profile = operation.profile;
         BindCharacter(operation.current_character, operation.profile);
         selected_profile = ProfileName(operation.profile);
         const auto saved = toolbox_saved && manifest_saved;
         status_message = std::format("Saved and selected profile '{}'{}.", ProfileName(operation.profile), saved ? "" : " with warnings");
-        if (saved) Log::Info("%s", status_message.c_str());
-        else Log::Warning("%s", status_message.c_str());
+        ReportSaveResult(saved);
         processing = false;
         RefreshProfiles();
     }
@@ -752,6 +782,7 @@ namespace {
             case PendingActionType::SaveCurrent:
                 FinalizeSaveCurrent(operation);
                 break;
+            case PendingActionType::SaveToolbox:
             case PendingActionType::LogoutSave:
                 processing = false;
                 break;
@@ -848,6 +879,15 @@ void ConfigProfiles::ProcessPendingActions()
         case PendingActionType::SaveCurrent:
             BeginSaveCurrent(std::move(*pending));
             break;
+        case PendingActionType::SaveToolbox:
+            {
+                warnings.clear();
+                const auto saved = !GWToolbox::SaveSettings(&warnings).empty();
+                status_message = saved ? "Toolbox settings saved." : "Some Toolbox settings could not be saved.";
+                if (!saved) ReportSaveResult(false);
+                processing = false;
+            }
+            break;
         case PendingActionType::LogoutSave:
             BeginLogoutSave(std::move(*pending));
             break;
@@ -895,6 +935,7 @@ void ConfigProfiles::ProcessGameThreadActions()
             case PendingActionType::SaveCurrent:
                 game_succeeded = SaveGuildWarsSnapshot(operation.profile, game_status);
                 break;
+            case PendingActionType::SaveToolbox:
             case PendingActionType::LogoutSave:
                 break;
             case PendingActionType::Load:
@@ -996,6 +1037,11 @@ bool ConfigProfiles::QueueLoadGlobalSettings(std::string*)
     return true;
 }
 
+void ConfigProfiles::QueueSaveToolboxSettings()
+{
+    QueuePendingAction({PendingActionType::SaveToolbox});
+}
+
 void ConfigProfiles::DrawSettings()
 {
     if (!ImGui::TreeNodeEx("Config Profiles", ImGuiTreeNodeFlags_FramePadding | ImGuiTreeNodeFlags_SpanAvailWidth)) return;
@@ -1040,8 +1086,15 @@ void ConfigProfiles::DrawSettings()
 
     if (!status_message.empty()) ImGui::TextWrapped("%s", status_message.c_str());
     if (!warnings.empty() && ImGui::TreeNode("Profile warnings")) {
-        for (const auto& warning : warnings)
-            ImGui::BulletText("%s", warning.c_str());
+        if (ImGui::SmallButton("Copy warnings")) {
+            std::string text;
+            for (const auto& warning : warnings) text += warning + "\n";
+            ImGui::SetClipboardText(text.c_str());
+        }
+        for (const auto& warning : warnings) {
+            ImGui::Bullet();
+            ImGui::TextWrapped("%s", warning.c_str());
+        }
         ImGui::TreePop();
     }
     ImGui::TreePop();

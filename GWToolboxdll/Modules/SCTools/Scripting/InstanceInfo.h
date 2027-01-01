@@ -8,6 +8,7 @@
 #include <chrono>
 #include <mutex>
 #include <optional>
+#include <string_view>
 #include <unordered_map>
 
 // Contains information about the current instance which either has to be kept between function calls or is expensive to compute
@@ -23,6 +24,7 @@ public:
         return info;
     }
     std::string getDecodedAgentName(GW::AgentID);
+    std::optional<bool> matchesAgentName(const GW::AgentLiving& agent, std::string_view name);
     std::string getDecodedItemName(uint32_t);
     
     bool canPopAgent() const;
@@ -45,7 +47,6 @@ private:
     InstanceInfo() = default;
     void resetRuntime();
     void onMissionProgress(uint32_t id, float filled, bool created);
-    std::unordered_map<GW::AgentID, std::wstring> decodedAgentNames;
     std::unordered_map<uint32_t, std::wstring> decodedItemNames;
     std::unordered_map<int, GW::AgentID> storedTargets;
     

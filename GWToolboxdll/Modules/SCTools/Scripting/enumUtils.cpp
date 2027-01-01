@@ -15,6 +15,7 @@
 
 #include <ModelNames.h>
 #include <Utils/AsyncStringDecoder.h>
+#include <Utils/HotkeySelector.h>
 
 std::string getSkillName(GW::Constants::SkillID id, bool zeroIsAny)
 {
@@ -1675,61 +1676,7 @@ std::string makeHotkeyDescription(Hotkey hotkey)
 
 bool drawHotkeySelector(Hotkey& hotkey, std::string& description, float selectorWidth)
 {
-    bool keyChanged = false;
-
-    ImGui::PushItemWidth(selectorWidth);
-    if (ImGui::Button(description.c_str())) {
-        ImGui::OpenPopup("Select Hotkey");
-    }
-    if (ImGui::IsItemHovered()) ImGui::SetTooltip("Click to change hotkey");
-    if (ImGui::BeginPopup("Select Hotkey")) {
-        static long newkey = 0;
-        char newkey_buf[256]{};
-        long newmod = 0;
-
-        ImGui::Text("Press key");
-        if (ImGui::IsKeyDown(ImGuiMod_Ctrl)) newmod |= ModKey_Control;
-        if (ImGui::IsKeyDown(ImGuiMod_Shift)) newmod |= ModKey_Shift;
-        if (ImGui::IsKeyDown(ImGuiMod_Alt)) newmod |= ModKey_Alt;
-
-        if (newkey == 0) { // we are looking for the key
-            for (WORD i = 0; i < 512; i++) {
-                switch (i) {
-                    case VK_CONTROL:
-                    case VK_LCONTROL:
-                    case VK_RCONTROL:
-                    case VK_SHIFT:
-                    case VK_LSHIFT:
-                    case VK_RSHIFT:
-                    case VK_MENU:
-                    case VK_LMENU:
-                    case VK_RMENU:
-                    case VK_LBUTTON:
-                    case VK_RBUTTON:
-                        continue;
-                    default: {
-                        if (::GetKeyState(i) & 0x8000) newkey = i;
-                    }
-                }
-            }
-        }
-        else if (!(::GetKeyState(newkey) & 0x8000)) { // We have a key, check if it was released
-            keyChanged = true;
-            hotkey.keyData = newkey;
-            hotkey.modifier = newmod;
-            description = makeHotkeyDescription(hotkey);
-            newkey = 0;
-            ImGui::CloseCurrentPopup();
-        }
-
-        ModKeyName(newkey_buf, _countof(newkey_buf), newmod, newkey);
-        ImGui::Text("%s", newkey_buf);
-
-        ImGui::EndPopup();
-    }
-    ImGui::PopItemWidth();
-
-    return keyChanged;
+    return HotkeySelector::Draw(hotkey.keyData, hotkey.modifier, description, selectorWidth);
 }
 
 void drawTriggerSelector(Trigger& trigger, TriggerData& triggerData, [[maybe_unused]] float width)

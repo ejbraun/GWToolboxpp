@@ -9,7 +9,7 @@ project(gwtoolbox)
 set(GWTOOLBOXEXE_VERSION "4.8")
 set(GWTOOLBOXEXE_MODULE_VERSION "4,8,0,0") # used for exe module info. See GWToolbox/GWToolbox.rc
 set(GWTOOLBOXDLL_VERSION "8.36")
-set(GWTOOLBOXDLL_VERSION_BETA "") # can be anything. Marks beta version if not empty.
+set(GWTOOLBOXDLL_VERSION_BETA "" CACHE STRING "Optional Toolbox test build label") # can be anything. Marks beta version if not empty.
 include(cmake/fork_versions.cmake)
 
 
@@ -43,8 +43,8 @@ endif()
 
 # Increase constexpr and template instantiation depth for CTRE compile-time regex library
 if(CMAKE_CXX_COMPILER_ID STREQUAL "Clang")
-    # SHELL: prefix prevents CMake from deduplicating the repeated -Xclang flags.
-    add_compile_options("SHELL:-Xclang -fconstexpr-depth=2048" "SHELL:-Xclang -fconstexpr-steps=10000000" /bigobj)
+    # Keep each option self-contained so clang-scan-deps cannot deduplicate repeated -Xclang flags.
+    add_compile_options(/clang:-fconstexpr-depth=2048 /clang:-fconstexpr-steps=10000000 /bigobj)
 else()
     add_compile_options(/constexpr:depth2048 /constexpr:steps10000000 /templateDepth:2048 /bigobj)
 endif()

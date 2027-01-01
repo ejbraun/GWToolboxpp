@@ -56,8 +56,9 @@ namespace {
         }
 
         SettingsDoc global;
-        if (exists && !global.LoadFile(path)) {
-            SetError(error, std::format("Unable to read global {} settings from '{}'", domain, path.string()));
+        std::string detail;
+        if (exists && !global.LoadFile(path, &detail)) {
+            SetError(error, std::format("Global {} settings: {}", domain, detail));
             return false;
         }
 
@@ -71,8 +72,8 @@ namespace {
         if (migrate) {
             SettingsDoc migrated;
             capture_settings(migrated);
-            if (!migrated.SaveFile(path)) {
-                SetError(error, std::format("Unable to migrate global {} settings to '{}'", domain, path.string()));
+            if (!migrated.SaveFile(path, false, &detail)) {
+                SetError(error, std::format("Unable to migrate global {} settings: {}", domain, detail));
                 return false;
             }
         }
@@ -87,8 +88,9 @@ namespace {
         const std::scoped_lock lock(global_settings_mutex);
         SettingsDoc global;
         capture_settings(global);
-        if (!global.SaveFile(path)) {
-            SetError(error, std::format("Unable to save global {} settings to '{}'", domain, path.string()));
+        std::string detail;
+        if (!global.SaveFile(path, false, &detail)) {
+            SetError(error, std::format("Global {} settings: {}", domain, detail));
             return false;
         }
         loaded.store(true, std::memory_order_release);
@@ -169,8 +171,9 @@ bool GlobalSettings::SavePlugins(std::string* error)
     const std::scoped_lock lock(global_settings_mutex);
     if (!plugins_loaded.load(std::memory_order_acquire)) return true;
     PluginModule::Instance().SaveGlobalSettings(plugin_settings);
-    if (ExtendedSettings::Save("Plugins", plugin_settings)) return true;
-    SetError(error, "Unable to save plugin choices to GWTBExtended.json");
+    ExtendedSettings::Batch batch(ExtendedSettings::Batch::Mode::Save);
+    if (ExtendedSettings::Save("Plugins", plugin_settings) && batch.Commit()) return true;
+    SetError(error, std::format("Unable to save plugin choices: {}", batch.Error()));
     return false;
 }
 

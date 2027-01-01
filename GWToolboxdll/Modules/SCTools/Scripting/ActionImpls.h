@@ -154,6 +154,7 @@ public:
     ChangeTargetAction(InputStream&);
     ActionType type() const final { return ActionType::ChangeTarget; }
     void initialAction() final;
+    ActionStatus isComplete() const final;
     void drawSettings() final;
     void serialize(OutputStream&) const final;
     ActionBehaviourFlags behaviour() const final { return ActionBehaviourFlag::CanBeRunInOutpost; }
@@ -163,7 +164,10 @@ private:
     bool preferNonHexed = false;
     bool requireSameModelIdAsTarget = false;
     bool rotateThroughTargets = false;
-    std::unordered_set<GW::AgentID> recentlyTargetedEnemies;
+    bool selectTarget(std::chrono::steady_clock::duration elapsed) const;
+    mutable std::optional<std::chrono::steady_clock::time_point> targetSearchStarted;
+    mutable int rotationInstance = -1;
+    mutable std::unordered_set<GW::AgentID> recentlyTargetedEnemies;
     
     std::vector<CharacteristicPtr> characteristics{};
 };

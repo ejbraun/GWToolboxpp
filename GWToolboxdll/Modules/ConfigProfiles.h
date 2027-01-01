@@ -11,6 +11,7 @@ public:
     static void ProcessPendingActions();
     static void Terminate();
     static void DrawSettings();
+    static void QueueSaveToolboxSettings();
 
     static bool QueueSaveAsProfile(std::string_view profile_name, std::string* error = nullptr);
     static bool QueueSaveProfile(std::string_view profile_name, std::string* error = nullptr);

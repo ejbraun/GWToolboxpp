@@ -1,12 +1,36 @@
 ---
-title: "DBBox Speedrun Scripting Tools"
-description: "How DBBox runs triggered action sequences and recovers from interrupted map loads or failed actions."
+title: "Speedrun Scripting Tools"
+description: "How to select targets by name in SST, run triggered actions and recover from map loads or failed actions."
 section: features
 ---
 
-Enable **SpeedrunScriptingTools** inside [DBBox](/docs/plugins/) to configure scripts made from conditions, triggers and actions. A script can launch after its trigger fires and its conditions pass. Scripts normally wait for other running scripts unless their parallel-launch option allows otherwise. A globally exclusive script holds back new scripts until it finishes or leaves its critical section.
+Enable **SpeedrunScriptingTools** under **SCTools** in Toolbox settings to configure scripts made from conditions, triggers and actions. A script can launch after its trigger fires and its conditions pass. Scripts normally wait for other running scripts unless their parallel-launch option allows otherwise. A globally exclusive script holds back new scripts until it finishes or leaves its critical section.
 
 Dialogue triggers match decoded text without Guild Wars formatting tags. Item, agent, skill and quest names supplied by the scripting helpers also use plain decoded text.
+
+## Change a hotkey
+
+With **Hotkey** selected as the trigger, click the current binding or **Click to change key**. Hold any combination of Ctrl, Shift and Alt, then press the new key or a middle or side mouse button. If the key was already down when you opened the picker, release it and press it again. Press Esc or click outside to keep the old binding.
+
+## Select a target by name
+
+1. Target the NPC and open [Info](/docs/info/) → **Target → Advanced**.
+2. Copy **Decoded Name** or **Decoded NPC Name**. Both use your current game text language.
+3. In **Select target with characteristics**, choose **Name** and paste the text. For example, entering **Benton** matches **Benton** and **Captain Benton**.
+
+Matching is case-sensitive. **Is** matches if either name contains the text. **Is not** requires both names to lack it. The action waits up to one second for pending names before choosing among resolved matches. You can close Info before running the script.
+
+## Select a nearby hostile
+
+In **Select target with characteristics**, add **Allegiance → Is → Hostile** and **Distance to player** with `<= 1250`. Both filters must match the same agent. In **Info → Target → Advanced**, a hostile shows allegiance `0x3`. The distance comparison includes exactly 1,250 units.
+
+SST selects an available match immediately. If the first scan finds none, it checks again for up to 200 ms using fresh positions and allegiances. The distance limit stays the same. Hostile targeting works even when the party list is still loading.
+
+Add **Status → Is → Alive** to exclude dead targets. **Require same model as target** limits the candidates to the selected living agent's model ID. Clear it to rotate through different enemy types. If your script has a player profession condition, check your own primary and secondary professions too.
+
+**Rotate** moves to another eligible match when one exists. It favors unvisited agents and then uses **Prefer non-hexed** and the chosen sorting rule to break ties. Both ordinary and degeneration hexes count. Rotation history resets when you change instances.
+
+Hotkey and packet triggers keep ordinary script conditions that matched at the event. Instance-load conditions wait until the map is ready. The skillbar slot condition accepts slots 1 through 8.
 
 ## Use Skill actions
 
@@ -16,7 +40,7 @@ While confirmation is pending, SST checks the player and timeout once per measur
 
 An interrupted cast, rejected request, or missing confirmation gives the skill action one additional attempt. If that attempt also fails, SST stops the affected script with a log message and releases its queued actions. It does not advance to dependent actions as if the cast succeeded. Loading another script or changing maps cancels pending requests; missing skillbars and invalid slots fail safely. Explicit Wait and Wait Until actions remain available for other game states.
 
-Use the updated Toolbox DLL together with DBBox: Toolbox's compatibility fixes refresh the game input frame and release simulated keys on the following game loop.
+Toolbox refreshes the game input frame and releases simulated keys on the following game loop.
 
 ## Movement actions
 
@@ -44,4 +68,4 @@ Explicit **Wait** and **Wait Until** actions retain their configured behavior. A
 
 Else-if branches now contribute to a conditional action's waiting behavior, so a blocking action in an else-if branch is allowed to complete. Loading a replacement script configuration clears the old active action state.
 
-If a problem persists, include the DBBox version, the affected script or export, its trigger, the last reported action, and whether the issue began after changing maps. A report that scripts stop after roughly an hour does not by itself establish a time-based limit.
+If a problem persists, include the Toolbox version and test build label, the affected script or export, its trigger, the last reported action, and whether the issue began after changing maps. A report that scripts stop after roughly an hour does not by itself establish a time-based limit.

@@ -1,5 +1,6 @@
 #pragma once
 
+#include <optional>
 #include <Utils/GwTexture.h>
 
 #include <ToolboxModule.h>
@@ -124,6 +125,9 @@ public:
     // Guaranteed to return a pointer, but may not yet be decoded.
     static GuiUtils::EncString* GetHeroName(GW::Constants::HeroID hero_id);
     static GW::Constants::Profession GetHeroProfession(GW::Constants::HeroID hero_id);
+
+    // An empty optional means the name is still being decoded.
+    static std::optional<std::string> DecodeAgentName(const wchar_t* encoded);
 
     // Guaranteed to return a pointer, but may not yet be decoded. Does the region->name lookup.
     static GuiUtils::EncString* GetRegionName(GW::Region region);

@@ -11,6 +11,7 @@
 #include <GWCA/GameEntities/Hero.h>
 #include <GWCA/GameEntities/Agent.h>
 
+#include <GWCA/Managers/GameThreadMgr.h>
 #include <GWCA/Managers/SkillbarMgr.h>
 #include <GWCA/Managers/MapMgr.h>
 #include <GWCA/Managers/UIMgr.h>
@@ -27,6 +28,7 @@
 
 #include <GWCA/Constants/Constants.h>
 #include <Modules/Resources.h>
+#include <Utils/AsyncStringDecoder.h>
 #include <Utils/GuiUtils.h>
 
 #pragma warning(push) // Save current warning state
@@ -167,6 +169,14 @@ namespace {
     std::unordered_map<GW::Region, std::unique_ptr<GuiUtils::EncString>> region_names;
     std::unordered_map<GW::Constants::HeroID, GuiUtils::EncString*> hero_names;
     std::unordered_map<GW::Constants::Language, std::unordered_map<uint32_t, std::unique_ptr<GuiUtils::EncString>>> encoded_string_ids;
+    struct AgentName {
+        std::string text;
+        std::atomic_bool ready = false;
+        std::chrono::steady_clock::time_point started = std::chrono::steady_clock::now();
+    };
+    std::mutex agent_names_mutex;
+    std::unordered_map<std::wstring, std::shared_ptr<AgentName>> agent_names;
+
     std::filesystem::path current_settings_folder;
     std::recursive_mutex settings_folder_mutex;
     constexpr size_t MAX_WORKERS = 20;
@@ -210,6 +220,14 @@ namespace {
     void OnUIMessage(GW::HookStatus*, const GW::UI::UIMessage message_id, void* wparam, void*)
     {
         switch (message_id) {
+            case GW::UI::UIMessage::kPreferenceValueChanged:
+                if (!wparam || static_cast<GW::UI::UIPacket::kPreferenceValueChanged*>(wparam)->preference_id != GW::UI::NumberPreference::Language) break;
+                [[fallthrough]];
+            case GW::UI::UIMessage::kMapChange: {
+                const std::scoped_lock lock(agent_names_mutex);
+                agent_names.clear();
+                break;
+            }
             case GW::UI::UIMessage::kPreferenceEnumChanged:
                 if (wparam && *static_cast<GW::UI::EnumPreference*>(wparam) == GW::UI::EnumPreference::InterfaceSize) {
                     Resources::GetGWScaleMultiplier(true); // Re-fetch ui scale indicator
@@ -448,6 +466,8 @@ void Resources::Initialize()
         workers.push_back(new WorkerThread());
     }
     RegisterUIMessageCallback(&OnUIMessage_Hook, GW::UI::UIMessage::kPreferenceEnumChanged, OnUIMessage, 0x8000);
+    RegisterUIMessageCallback(&OnUIMessage_Hook, GW::UI::UIMessage::kPreferenceValueChanged, OnUIMessage, 0x8000);
+    RegisterUIMessageCallback(&OnUIMessage_Hook, GW::UI::UIMessage::kMapChange, OnUIMessage, 0x8000);
 }
 
 void Resources::Cleanup()
@@ -478,6 +498,8 @@ void Resources::Cleanup()
     hero_names.clear();
     region_names.clear(); // owns its EncStrings (built from raw encoded strings, not encoded_string_ids)
     encoded_string_ids.clear();
+    const std::scoped_lock lock(agent_names_mutex);
+    agent_names.clear();
 }
 
 void Resources::Terminate()
@@ -501,7 +523,7 @@ bool Resources::CanTerminate()
         if (worker->is_running)
             return false;
     }
-    return true;
+    return AsyncStringDecoder::PendingCount() == 0;
 }
 
 void Resources::SignalTerminate()
@@ -1217,6 +1239,33 @@ IDirect3DTexture9** Resources::GetSkillImageFromGWW(GW::Constants::SkillID skill
         LoadTexture(texture, path_to_file, url, callback);
     });
     return texture;
+}
+
+std::optional<std::string> Resources::DecodeAgentName(const wchar_t* encoded)
+{
+    if (!encoded || !*encoded) return std::string{};
+
+    // Agent IDs can be reused. Share results by the full encoded text across SST and the Info window.
+    std::shared_ptr<AgentName> entry;
+    {
+        const std::scoped_lock lock(agent_names_mutex);
+        auto& cached = agent_names[encoded];
+        if (cached) {
+            if (!cached->ready) return std::nullopt;
+            if (!cached->text.empty() || std::chrono::steady_clock::now() - cached->started < std::chrono::seconds(1)) return cached->text;
+        }
+        entry = cached = std::make_shared<AgentName>();
+    }
+
+    // The decoder can finish inline or after a map change. Only publish to the original entry.
+    GW::GameThread::Enqueue([entry, name = std::wstring(encoded)] {
+        AsyncStringDecoder::Decode(name, [entry](const wchar_t* decoded) {
+            if (decoded && std::wstring_view(decoded) != L"!!!") entry->text = TextUtils::WStringToString(decoded);
+            entry->ready = true;
+        });
+    });
+    if (!entry->ready) return std::nullopt;
+    return entry->text;
 }
 
 GuiUtils::EncString* Resources::GetSkillName(const GW::Constants::SkillID skill_id)

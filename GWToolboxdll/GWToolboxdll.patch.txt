@@ -83,3 +83,14 @@ Happy New Year!
 - Any of the features merged in from DBBox I believe are default disabled unless previous settings had them enabled. All ToS settings are default disabled.
 - With respect to all of the above, I have deliberately separated our custom settings into GWTBExtended.json so that you can elect to use other versions of toolbox without breakage. With that said, all prior plugins mentioned above and their settings are now directly integrated into toolbox and no longer require standalone configs or for DBBox to be loaded. In fact, all plugins are *unloaded* by default upon first load of this new toolbox version. Do NOT attempt to load DBBox or SCTracker as plugins anymore, they exist in toolbox in the various sections listed above, toolbox will deliberately block the loading of DBBox.dll and SCTracker.dll.
 - Added some neat stuff under the hood for after Afterlife is released related to further integrations with GWBuddy
+
+## v11 - 2027-01-01
+- Fixed /dialog take and /dialog 0 missing quest and reward buttons, including when the NPC conversation opens slowly.
+- Fixed SST skipping targets on the first name lookup. Select target with characteristics now checks both the display name and the NPC name.
+- SST can now match hostile targets while party data is loading. If an allegiance or distance-to-player search finds nobody, it checks again for up to 200 ms.
+- Added Decoded Name and Decoded NPC Name under Info > Target > Advanced. Copy either value into SST's Name filter.
+- If /tb save reports extended settings warnings, open Settings > Toolbox Settings > Config Profiles > Profile warnings to see and copy the details. Toolbox also writes them to log.txt.
+- SST now rotates away from the current target when another eligible match exists. Fixed party membership, stored target exclusions, skill slot 8 and short-lived trigger checks. Reduced repeated agent scans.
+- Legacy plugin settings now import automatically when an INI file has a .json extension. Existing extended settings and source files stay intact.
+- PartyReorder falls back to Underworld roles for unmatched UWSC presets. Use /reorder manual to choose who moves and review the order before starting.
+- Fixed stuck hotkey selection in SST and Slowload. The picker now ignores held keys, remembers modifiers at the time of the press and lets you cancel with Esc.

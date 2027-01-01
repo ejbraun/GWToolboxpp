@@ -29,6 +29,7 @@
 #include <Utils/GameWorldCompositor.h>
 #include <Utils/PropSurfaceIndex.h>
 #include <Utils/GuiUtils.h>
+#include <Utils/HotkeySelector.h>
 #include <Utils/GWCAForwarder.h>
 #include <Utils/TeamBuild.h>
 
@@ -72,9 +73,9 @@ namespace {
     utf8::string imgui_inifile;
     bool imgui_inifile_changed = false;
     bool settings_folder_changed = false;
-    bool settings_file_load_valid = true;
-    bool settings_doc_load_valid = true;
-    bool extended_settings_valid = true;
+    std::string settings_file_error;
+    std::string settings_doc_error;
+    std::string extended_settings_error;
     bool shutdown_settings_saved = false;
 
     bool must_self_destruct = false; // is true when toolbox should quit
@@ -463,6 +464,8 @@ namespace {
         const bool skip_mouse_capture = right_mouse_down || /* GW::UI::GetIsWorldMapShowing() || */ GW::Map::GetIsInCinematic();
         if (ImGui_ImplWin32_WndProcHandler(hWnd, Message, wParam, lParam) && !skip_mouse_capture) return TRUE;
 
+        if (HotkeySelector::WndProc(Message, wParam, lParam)) return TRUE;
+
         // === Send events to toolbox ===
 
         switch (Message) {
@@ -776,7 +779,7 @@ std::filesystem::path GWToolbox::LoadSettings()
     const ExtendedSettings::Batch batch(ExtendedSettings::Batch::Mode::Load);
     const auto ini = OpenSettingsFile(true);
     const auto doc = GetSettingsDoc(true);
-    if (!settings_file_load_valid || !settings_doc_load_valid || !extended_settings_valid) {
+    if (!settings_file_error.empty() || !settings_doc_error.empty() || !extended_settings_error.empty()) {
         Log::Warning("Toolbox settings were not changed because the current profile could not be read safely");
         return {};
     }
@@ -838,27 +841,27 @@ ToolboxIni* GWToolbox::OpenSettingsFile(bool fresh)
 {
     static ToolboxIni* inifile = nullptr;
     const auto full_path = Resources::GetLegacySettingFile(GWTOOLBOX_INI_FILENAME);
-    if (!SettingsFolderChanged() && inifile && !fresh && settings_file_load_valid) {
+    if (!SettingsFolderChanged() && inifile && !fresh && settings_file_error.empty()) {
         return inifile;
     }
     auto tmp = new ToolboxIni(false, false, false);
     const FilePersistence::ScopedConfigLock config_lock;
     if (!config_lock.Acquired()) {
-        Log::Warning("Unable to load legacy Toolbox settings: %s", config_lock.Error().c_str());
+        settings_file_error = std::format("Cannot lock '{}' for reading: {}", FilePersistence::PathText(full_path), config_lock.Error());
+        Log::Warning("%s", settings_file_error.c_str());
         delete tmp;
-        settings_file_load_valid = false;
         if (inifile) return inifile;
         tmp = new ToolboxIni(false, false, false);
     }
     else if (tmp->LoadIfExists(full_path) != SI_OK) {
-        Log::WarningW(L"Unable to load legacy Toolbox settings from %s", full_path.c_str());
+        settings_file_error = std::format("Unable to load legacy Toolbox settings from '{}'", FilePersistence::PathText(full_path));
+        Log::Warning("%s", settings_file_error.c_str());
         delete tmp;
-        settings_file_load_valid = false;
         if (inifile) return inifile;
         tmp = new ToolboxIni(false, false, false);
     }
     else {
-        settings_file_load_valid = true;
+        settings_file_error.clear();
     }
     tmp->location_on_disk = full_path;
     if (inifile) delete inifile;
@@ -870,14 +873,13 @@ SettingsDoc* GWToolbox::GetSettingsDoc(bool fresh)
 {
     static SettingsDoc* doc = nullptr;
     const auto modules_path = Resources::GetSettingFile(GWTOOLBOX_MODULES_FOLDERNAME);
-    if (!SettingsFolderChanged() && doc && !fresh && settings_doc_load_valid) {
+    if (!SettingsFolderChanged() && doc && !fresh && settings_doc_error.empty()) {
         return doc;
     }
     auto tmp = new SettingsDoc();
-    if (!tmp->LoadFolder(modules_path)) {
-        Log::WarningW(L"One or more Toolbox settings could not be loaded from %s", modules_path.c_str());
+    if (!tmp->LoadFolder(modules_path, &settings_doc_error)) {
+        Log::Warning("%s", settings_doc_error.c_str());
         delete tmp;
-        settings_doc_load_valid = false;
         if (doc) return doc;
         tmp = new SettingsDoc();
         tmp->location_on_disk = modules_path;
@@ -892,10 +894,9 @@ SettingsDoc* GWToolbox::GetSettingsDoc(bool fresh)
             seed_path = Resources::GetLegacySettingFile(GWTOOLBOX_JSON_FILENAME);
         }
         if (std::filesystem::exists(seed_path, ec)) {
-            if (!tmp->LoadFile(seed_path)) {
-                Log::WarningW(L"Unable to load Toolbox settings seed from %s", seed_path.c_str());
+            if (!tmp->LoadFile(seed_path, &settings_doc_error)) {
+                Log::Warning("%s", settings_doc_error.c_str());
                 delete tmp;
-                settings_doc_load_valid = false;
                 if (doc) return doc;
                 tmp = new SettingsDoc();
                 tmp->location_on_disk = modules_path;
@@ -905,35 +906,42 @@ SettingsDoc* GWToolbox::GetSettingsDoc(bool fresh)
             tmp->location_on_disk = modules_path;
         }
     }
-    extended_settings_valid = ExtendedSettings::LoadProfile(*tmp);
-    if (!extended_settings_valid) {
+    const ExtendedSettings::Batch batch(ExtendedSettings::Batch::Mode::Load);
+    extended_settings_error.clear();
+    if (!ExtendedSettings::LoadProfile(*tmp)) {
         ExtendedSettings::StripProfile(*tmp);
-        Log::Error("Unable to read or migrate GWTBExtended.json. Extended settings are disabled. Check the file and legacy plugin settings.");
+        extended_settings_error = batch.Error().empty() ? "Unable to read or migrate GWTBExtended.json" : batch.Error();
+        Log::Error("Extended settings are disabled. %s", extended_settings_error.c_str());
     }
-    settings_doc_load_valid = true;
     if (doc) delete doc;
     doc = tmp;
     return doc;
 }
 
-std::filesystem::path GWToolbox::SaveSettings()
+std::filesystem::path GWToolbox::SaveSettings(std::vector<std::string>* warnings)
 {
     const std::scoped_lock module_lock(module_management_mutex);
+    const auto report = [warnings](const std::string& detail) {
+        if (warnings) warnings->push_back(detail);
+        else Log::Error("%s", detail.c_str());
+    };
     const FilePersistence::ScopedConfigLock config_lock(10000);
     if (!config_lock.Acquired()) {
-        Log::Warning("Unable to save Toolbox settings: %s", config_lock.Error().c_str());
+        report(std::format("Unable to save Toolbox settings in '{}': {}", FilePersistence::PathText(Resources::GetSettingsFolderPath()), config_lock.Error()));
         return {};
     }
     // A failed import leaves modules at defaults. A later save must not migrate those over the originals.
-    if (!extended_settings_valid) {
-        Log::Error("Settings were not saved. Fix the extended settings error and reload the profile first.");
+    if (!extended_settings_error.empty()) {
+        report(std::format("Save blocked by an earlier error. Fix it and reload the profile. {}", extended_settings_error));
         return {};
     }
     ExtendedSettings::Batch batch(ExtendedSettings::Batch::Mode::Save);
     OpenSettingsFile();
     const auto doc = GetSettingsDoc(true);
-    if (!settings_file_load_valid || !settings_doc_load_valid || !extended_settings_valid) {
-        Log::Error("Toolbox settings were not saved because the current profile could not be read safely");
+    if (!settings_file_error.empty() || !settings_doc_error.empty() || !extended_settings_error.empty()) {
+        if (!settings_file_error.empty()) report(settings_file_error);
+        if (!settings_doc_error.empty()) report(settings_doc_error);
+        if (!extended_settings_error.empty()) report(extended_settings_error);
         return {};
     }
     // Keep nested settings access from replacing the document while module state is serialized.
@@ -946,16 +954,16 @@ std::filesystem::path GWToolbox::SaveSettings()
     const auto extended_saved = ExtendedSettings::SaveProfile(*doc) && batch.Commit();
     auto shared = *doc;
     ExtendedSettings::StripProfile(shared);
-    const auto settings_saved = extended_saved && shared.SaveFolder();
-    const auto theme_saved = ToolboxTheme::Instance().LastSaveSucceeded();
+    std::vector<std::string> module_errors;
+    const auto settings_saved = extended_saved && shared.SaveFolder(shared.location_on_disk, &module_errors);
+    if (!extended_saved) report(batch.Error().empty() ? "Unable to save GWTBExtended.json" : batch.Error());
+    for (const auto& error : module_errors) report(error);
+    const auto& theme_errors = ToolboxTheme::Instance().LastSaveErrors();
+    const auto theme_saved = theme_errors.empty();
+    if (warnings) warnings->insert(warnings->end(), theme_errors.begin(), theme_errors.end());
     std::string imgui_error;
     const auto interface_saved = SaveImguiSettings(imgui_error);
-    if (!settings_saved) {
-        Log::Error("One or more Toolbox settings files could not be saved");
-    }
-    if (!interface_saved) {
-        Log::Error("Unable to save interface settings: %s", imgui_error.c_str());
-    }
+    if (!interface_saved) report(std::format("Unable to save interface.ini: {}", imgui_error));
     const auto dir = doc->location_on_disk.parent_path();
     const auto dirstr = dir.wstring();
     const auto printable = TextUtils::str_replace_all(dirstr, LR"(\\)", L"/");
@@ -1178,9 +1186,10 @@ void GWToolbox::Draw(IDirect3DDevice9* device)
     io.AddKeyEvent(ImGuiMod_Shift, (GetKeyState(VK_SHIFT) & 0x8000) != 0);
     io.AddKeyEvent(ImGuiMod_Alt, (GetKeyState(VK_MENU) & 0x8000) != 0);
 
-    if (GW::UI::GetIsUIDrawn()) {
-        ToolboxUIElement::UpdateCachedFrameStates();
-        std::scoped_lock lock(module_management_mutex);
+    const auto draw_ui = GW::UI::GetIsUIDrawn();
+    if (draw_ui) ToolboxUIElement::UpdateCachedFrameStates();
+    std::unique_lock module_lock(module_management_mutex);
+    if (draw_ui) {
         // NB: Don't use an iterator here, because it could be invalidated during draw
         for (size_t i = 0; i < ui_elements_enabled.size(); i++) {
             const auto uielement = ui_elements_enabled[i];
@@ -1222,6 +1231,8 @@ void GWToolbox::Draw(IDirect3DDevice9* device)
         ImGui::DrawConfirmDialog();
         if ((ImGui::GetIO().ConfigFlags & ImGuiConfigFlags_ViewportsEnable) == 0) ImGui::ClampAllWindowsToScreen(gwtoolbox_state < GWToolboxState::DrawTerminating && ToolboxSettings::clamp_windows_to_screen);
     }
+    HotkeySelector::EndFrame();
+    module_lock.unlock();
     ImGui::EndFrame();
     ImGui::Render();
     ImGui_ImplDX9_RenderDrawData(ImGui::GetDrawData());
@@ -1272,7 +1283,7 @@ void GWToolbox::UpdateInitialising(float)
     const ExtendedSettings::Batch batch(ExtendedSettings::Batch::Mode::Load);
     const auto ini = OpenSettingsFile();
     GetSettingsDoc();
-    if (!settings_file_load_valid || !settings_doc_load_valid) {
+    if (!settings_file_error.empty() || !settings_doc_error.empty()) {
         Log::Warning("Toolbox initialization is waiting for the settings profile to become readable");
         return;
     }

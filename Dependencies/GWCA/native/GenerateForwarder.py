@@ -4,6 +4,7 @@ import hashlib
 import json
 import subprocess
 import sys
+import tempfile
 
 root = Path(__file__).resolve().parent.parent
 linker, destination = sys.argv[1:]
@@ -22,5 +23,18 @@ definition = target.with_suffix(".def")
 definition.write_text("LIBRARY gwca.dll\nEXPORTS\n" + "".join(
     f'    {name}=GWToolboxdll.{name}\n' for name in names
 ), encoding="ascii")
-subprocess.run([linker, "/nologo", "/dll", "/noentry", "/nodefaultlib", "/noimplib",
-                "/noexp", "/ignore:4001", "/machine:x86", "/Brepro", f"/def:{definition}", f"/out:{target}"], check=True)
+args = [linker, "/nologo", "/dll", "/noentry", "/nodefaultlib", "/noimplib",
+        "/machine:x86", "/Brepro", f"/def:{definition}", f"/out:{target}"]
+if Path(linker).stem.lower() == "lld-link":
+    # With only a .def file LLD enters import-library mode, even with /dll and /noimplib.
+    with tempfile.TemporaryDirectory(dir=target.parent) as tmp:
+        source = Path(tmp) / "empty.c"
+        obj = source.with_suffix(".obj")
+        source.touch()
+        compiler = Path(linker).with_name("clang-cl.exe")
+        subprocess.run([compiler, "/nologo", "-m32", "/c", "/Zl", f"/Fo{obj}", source], check=True)
+        subprocess.run([*args, obj], check=True)
+else:
+    subprocess.run([*args, "/noexp", "/ignore:4001"], check=True)
+if not target.is_file():
+    raise SystemExit(f"Linker did not generate {target}")

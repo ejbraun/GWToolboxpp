@@ -88,14 +88,8 @@ namespace {
                 auto* packet = static_cast<GW::UI::UIPacket::kSendChangeTarget*>(wparam);
                 if (!packet) break;
                 // The client accepts filtered targets but asserts on stale agent IDs.
-                const auto can_target = [allow = allow_hidden_npc_targeting.load()](uint32_t id) {
-                    const auto* agent = GW::Agents::GetAgentByID(id);
-                    if (!agent) return false;
-                    const auto* living = agent->GetAsAgentLiving();
-                    return (allow && living && living->IsNPC()) || GW::Agents::GetAgentMatchesFlags(agent);
-                };
-                if (!can_target(packet->target_id)) packet->target_id = 0;
-                if (!can_target(packet->auto_target_id)) packet->auto_target_id = 0;
+                if (!GW::Agents::CanTargetAgent(GW::Agents::GetAgentByID(packet->target_id))) packet->target_id = 0;
+                if (!GW::Agents::CanTargetAgent(GW::Agents::GetAgentByID(packet->auto_target_id))) packet->auto_target_id = 0;
                 g_change_selection_original(packet->target_id, packet->auto_target_id);
             }
             break;
@@ -122,22 +116,19 @@ namespace {
         auto* root = GW::UI::GetFrameByLabel(L"NPCInteract");
         if (!root) return nullptr;
 
-        std::vector<GW::UI::Frame*> candidates;
-        const auto append_children = [&candidates](GW::UI::Frame* parent, bool accept_type_two) {
-            if (!parent) return;
+        const auto find_button = [dialog_id](GW::UI::Frame* parent, bool nested) -> GW::UI::Frame* {
+            if (!parent) return nullptr;
             for (auto& relation : parent->relation.children) {
                 auto* frame = relation.GetFrame();
-                if (frame && (frame->type == 1 || (accept_type_two && frame->type == 2)))
-                    candidates.push_back(frame);
+                // NPCInteract identifies buttons by child slot, independent of the control type.
+                if (frame->child_offset_id != 1 && !(nested && frame->child_offset_id == 2)) continue;
+                if (frame->field105_0x1c4 == dialog_id) return frame;
             }
+            return nullptr;
         };
 
-        append_children(GW::UI::GetChildFrame(root, 2, 0, 0), true);
-        append_children(root, false);
-        const auto found = std::find_if(candidates.begin(), candidates.end(), [dialog_id](const auto* frame) {
-            return frame->field105_0x1c4 == dialog_id;
-        });
-        return found == candidates.end() ? nullptr : *found;
+        if (auto* button = find_button(GW::UI::GetChildFrame(root, 2, 0, 0), true)) return button;
+        return find_button(root, false);
     }
 
     template <typename Function>
@@ -401,6 +392,13 @@ namespace GW::Agents {
     void SetAllowHiddenNpcTargeting(bool allow)
     {
         allow_hidden_npc_targeting = allow;
+    }
+
+    bool CanTargetAgent(const Agent* agent)
+    {
+        if (!agent) return false;
+        const auto* living = agent->GetAsAgentLiving();
+        return (allow_hidden_npc_targeting.load() && living && living->IsNPC()) || GetAgentMatchesFlags(agent);
     }
 
     bool GetAgentMatchesFlags(const Agent* agent, AgentTargetFlags flags)

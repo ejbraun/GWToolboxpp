@@ -33,7 +33,7 @@ GWToolbox++ adds a wide variety of chat commands that you trigger by typing them
 - `/age2`: Print the current instance time to chat.
 - `/afk [message]`: Set your status to **Away**. Optionally pass an AFK auto-reply message.
 - `/chest` or `/xunlai`: Open the Xunlai Chest in any outpost.
-- `/dialog <id>`: Send a dialog ID to the NPC you're currently talking to (e.g. `/dialog 0x184`). Use `/dialog take` to take the first available quest/reward from the current NPC.
+- `/dialog <id>` sends a dialog ID such as `/dialog 0x184` to the current NPC. Use `/dialog take` or `/dialog 0` to take the first available quest or reward, or a bounty if no quest is available. Open the conversation first or target an NPC within interaction range.
 - `/fps [limit]`: Set a hard frame-rate cap between 15 and 400 fps. Pass `0` to remove the cap. `/fps` with no argument prints the current limit.
 - `/pref <preference> <value>`: Set an in-game preference (value 0–4). Use `/pref list` to see the available preference names.
 - `/saveprefs` / `/loadprefs`: Save or restore your Guild Wars in-game preferences to/from disk.

@@ -163,6 +163,14 @@ These options change some of the ways Toolbox function:
   
 * **Save Location Data** saves your co-ordinates every second to a file in the settings folder.
 
+### PartyReorder
+
+Enable **PartyReorder** in **SCTools**. In a loaded outpost, the party leader can use `/reorder UWSC` to preview an Underworld party. For seven or eight players the preview keeps the terras in order, followed by the Spiker, Offdamage, Lab Tank and Emo. For example, D/N and N/R fill the first two main-team roles. When a saved UWSC slot list cannot fit the party, Toolbox tries the Underworld roles and keeps the saved list intact.
+
+Use **Manual order** or `/reorder manual` to choose the players yourself. A party that cannot be matched also opens a manual preview. **Move** adds a player to the bottom group. **Keep** returns them to the top group in their original relative order. Use the arrows or drag rows to adjust the bottom group. The leader stays first in manual mode.
+
+Review the preview carefully. **Reorder Party** removes and re-invites the players who need to move. An automatic order that moves the leader uses **Reorder and rejoin** and requires the next leader to accept the request. Changing the party invalidates the preview.
+
 ### Config Profiles
 
 Config profiles keep Toolbox settings, layouts, module sidecar files, and a full Guild Wars settings snapshot together. The Guild Wars snapshot includes preferences, graphics and audio choices, key mappings, window positions, and client-window geometry. Optional-module enablement, enabled plugins, and hotkey definitions are computer-global instead, so switching profiles never unloads modules or rebuilds hotkeys.
@@ -179,6 +187,14 @@ The equivalent chat commands are <ToolboxPath kind="command" steps={["/tb save [
 
 * Each window and widget (except the main window itself) can be set to appear as a button in the main window or not. No restart is required.
 
+### Troubleshooting a profile save
+
+During import, Toolbox checks the contents of legacy plugin files with `.ini` and `.json` extensions. It reads INI even when the file ends in `.json`. Existing categories in `GWTBExtended.json` stay in place. JSON values take priority over legacy INI values for the same setting. Toolbox keeps the original files and retains settings for disabled features until you enable them. If an earlier import failed, restart Toolbox with the updated version to retry automatically.
+
+If `/tb save` reports **saved with warnings**, a part of the profile may still contain the previous settings. Open **Toolbox Settings → Config Profiles → Profile warnings** before saving again or changing profiles. Select **Copy warnings** to copy the details. A warning can identify a module, a file that Windows could not open or replace, or the byte offset of invalid JSON.
+
+You can also search for `[Profile save]` in `Documents\GWToolboxpp\[ComputerName]\log.txt`. Save a copy of the relevant lines before restarting Toolbox, which starts a new log. Review file paths for personal information before sharing. Keep `GWTBExtended.json` private because it can contain a machine key.
+
 ## Chat Filter ([more info](filter))
 Here you can choose messages to filter out of the chat.
 
@@ -189,7 +205,7 @@ Here you can adjust the settings of the [`cam unlock` feature](/docs/camera/).
 Here you can adjust the appearance of Toolbox.
 
 ## Storage
-Settings are stored under `Documents\GWToolboxpp\[ComputerName]`. You can open this location with the settings-folder button at the top of the Settings window.
+Settings are stored under `Documents\GWToolboxpp\[ComputerName]`. The **Open current settings folder** button at the top of Settings opens the active profile. Go up two folders to find the computer folder.
 
 Profile data lives below `configs`:
 

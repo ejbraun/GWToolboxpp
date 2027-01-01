@@ -6,6 +6,9 @@
 
 #include <Utils/FilePersistence.h>
 
+using FilePersistence::Fail;
+using FilePersistence::PathText;
+
 namespace {
     // Glaze's fast skip can include indentation in raw booleans, making a reload look like an edit.
     struct DocumentOptions : SizeOptimisedJson {
@@ -13,6 +16,15 @@ namespace {
         bool validate_trailing_whitespace = true;
     };
     constexpr DocumentOptions document_opts{lenient_json_opts};
+
+    bool ReadDocument(const std::filesystem::path& path, const std::string& buffer, auto& staged, std::string* error)
+    {
+        if (buffer.empty()) return true;
+        const auto result = glz::read<document_opts>(staged, buffer);
+        if (!result) return true;
+        // Glaze's full diagnostic can include credentials from the source text.
+        return Fail(error, std::format("Unable to parse JSON in '{}' near byte {}", PathText(path), result.count));
+    }
 
     // Canonical section key, also its <section>.json filename stem, so forbidden chars are stripped.
     std::string SanitiseSection(const std::string_view section)
@@ -36,91 +48,111 @@ namespace {
     }
 }
 
-bool SettingsDoc::LoadFile(const std::filesystem::path& path)
+bool SettingsDoc::LoadFile(const std::filesystem::path& path, std::string* error)
 {
+    if (error) error->clear();
     std::string buffer;
     {
         const FilePersistence::ScopedConfigLock config_lock;
-        if (!config_lock.Acquired()) return false;
+        if (!config_lock.Acquired()) return Fail(error, std::format("Cannot lock '{}' for reading: {}", PathText(path), config_lock.Error()));
         std::error_code ec;
-        if (std::filesystem::exists(path, ec) && !FilePersistence::ReadFileBytes(path, buffer)) return false;
-        if (ec) return false;
+        if (std::filesystem::exists(path, ec) && !FilePersistence::ReadFileBytes(path, buffer, error)) return false;
+        if (ec) return Fail(error, std::format("Unable to inspect '{}' (Windows error {})", PathText(path), ec.value()));
     }
 
+    return LoadBuffer(path, buffer, error);
+}
+
+bool SettingsDoc::LoadBuffer(const std::filesystem::path& path, const std::string& buffer, std::string* error)
+{
+    if (error) error->clear();
     decltype(sections) staged;
-    if (!buffer.empty() && glz::read<document_opts>(staged, buffer)) return false;
+    if (!ReadDocument(path, buffer, staged, error)) return false;
     sections = std::move(staged);
     location_on_disk = path;
     return true;
 }
 
-bool SettingsDoc::SaveFile(const std::filesystem::path& path, const bool known_changed) const
+bool SettingsDoc::SaveFile(const std::filesystem::path& path, const bool known_changed, std::string* error) const
 {
     std::string buffer;
-    if (glz::write<pretty_json_opts>(sections, buffer)) return false;
+    if (glz::write<pretty_json_opts>(sections, buffer))
+        return Fail(error, std::format("Unable to serialize JSON for '{}'", PathText(path)));
     const FilePersistence::ScopedConfigLock config_lock;
-    if (!config_lock.Acquired()) return false;
-    std::string error;
-    return known_changed ? FilePersistence::AtomicWrite(path, buffer, error) : FilePersistence::WriteIfChanged(path, buffer, error);
+    if (!config_lock.Acquired()) return Fail(error, std::format("Cannot lock '{}' for writing: {}", PathText(path), config_lock.Error()));
+    std::string unused;
+    auto& detail = error ? *error : unused;
+    return known_changed ? FilePersistence::AtomicWrite(path, buffer, detail) : FilePersistence::WriteIfChanged(path, buffer, detail);
 }
 
-bool SettingsDoc::LoadFolder(const std::filesystem::path& folder)
+bool SettingsDoc::LoadFolder(const std::filesystem::path& folder, std::string* error)
 {
-    std::vector<std::pair<std::string, std::string>> files;
+    if (error) error->clear();
+    std::vector<std::pair<std::filesystem::path, std::string>> files;
     {
         const FilePersistence::ScopedConfigLock config_lock;
-        if (!config_lock.Acquired()) return false;
+        if (!config_lock.Acquired()) return Fail(error, std::format("Cannot lock '{}' for reading: {}", PathText(folder), config_lock.Error()));
         std::error_code ec;
         const auto folder_exists = std::filesystem::exists(folder, ec);
-        if (ec) return false;
+        if (ec) return Fail(error, std::format("Unable to inspect '{}' (Windows error {})", PathText(folder), ec.value()));
         if (folder_exists) {
-            if (!std::filesystem::is_directory(folder, ec) || ec) return false;
-            for (std::filesystem::directory_iterator it(folder, ec), end; it != end && !ec; it.increment(ec)) {
+            if (!std::filesystem::is_directory(folder, ec)) {
+                if (ec) return Fail(error, std::format("Unable to inspect '{}' (Windows error {})", PathText(folder), ec.value()));
+                return Fail(error, std::format("Expected a settings directory at '{}'", PathText(folder)));
+            }
+            for (std::filesystem::directory_iterator it(folder, ec), end; !ec && it != end; it.increment(ec)) {
                 const auto& entry = *it;
                 if (!entry.is_regular_file(ec)) {
-                    if (ec) return false;
+                    if (ec) return Fail(error, std::format("Unable to inspect '{}' (Windows error {})", PathText(entry.path()), ec.value()));
                     continue;
                 }
                 if (entry.path().extension() != L".json") continue;
                 std::string buffer;
-                if (!FilePersistence::ReadFileBytes(entry.path(), buffer)) return false;
-                const auto stem = entry.path().stem().u8string();
-                files.emplace_back(std::string(stem.begin(), stem.end()), std::move(buffer));
+                if (!FilePersistence::ReadFileBytes(entry.path(), buffer, error)) return false;
+                files.emplace_back(entry.path(), std::move(buffer));
             }
-            if (ec) return false;
+            if (ec) return Fail(error, std::format("Unable to list '{}' (Windows error {})", PathText(folder), ec.value()));
         }
     }
 
     decltype(sections) staged;
-    for (auto& [stem, buffer] : files) {
+    for (const auto& [path, buffer] : files) {
         Section section;
-        if (!buffer.empty() && glz::read<document_opts>(section, buffer)) return false;
-        staged.insert_or_assign(std::move(stem), std::move(section));
+        if (!ReadDocument(path, buffer, section, error)) return false;
+        staged.insert_or_assign(PathText(path.stem()), std::move(section));
     }
     sections = std::move(staged);
     location_on_disk = folder;
     return true;
 }
 
-bool SettingsDoc::SaveFolder(const std::filesystem::path& folder) const
+bool SettingsDoc::SaveFolder(const std::filesystem::path& folder, std::vector<std::string>* errors) const
 {
+    const auto report = [errors](std::string message) {
+        if (errors) errors->push_back(std::move(message));
+        return false;
+    };
     std::vector<std::pair<std::filesystem::path, std::string>> files;
     files.reserve(sections.size());
     for (const auto& [name, section] : sections) {
         std::string buffer;
-        if (glz::write<pretty_json_opts>(section, buffer)) return false;
+        if (glz::write<pretty_json_opts>(section, buffer))
+            return report(std::format("Unable to serialize module '{}' to '{}'", name, PathText(folder / SectionFilename(name))));
         files.emplace_back(folder / SectionFilename(name), std::move(buffer));
     }
 
     const FilePersistence::ScopedConfigLock config_lock;
-    if (!config_lock.Acquired()) return false;
+    if (!config_lock.Acquired()) return report(std::format("Cannot lock '{}' for writing: {}", PathText(folder), config_lock.Error()));
     std::error_code ec;
     std::filesystem::create_directories(folder, ec);
-    if (ec) return false;
+    if (ec) return report(std::format("Unable to create settings folder '{}' (Windows error {})", PathText(folder), ec.value()));
     bool ok = true;
-    for (const auto& [path, buffer] : files) {
+    for (const auto& [file, buffer] : files) {
         std::string error;
-        ok = FilePersistence::WriteIfChanged(path, buffer, error) && ok;
+        if (!FilePersistence::WriteIfChanged(file, buffer, error)) {
+            report(std::format("Module '{}': {}", PathText(file.stem()), error));
+            ok = false;
+        }
     }
     return ok;
 }

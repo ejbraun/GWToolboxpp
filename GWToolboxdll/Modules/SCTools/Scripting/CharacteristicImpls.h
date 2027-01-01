@@ -12,7 +12,7 @@ public:
     void serialize(OutputStream&) const final;
 
     CharacteristicType type() const final { return CharacteristicType::Position; }
-    bool check(const GW::AgentLiving& agent) const final;
+    std::optional<bool> evaluate(const GW::AgentLiving& agent, CharacteristicContext& context) const final;
     void drawSettings() final;
 
 private:
@@ -28,7 +28,7 @@ public:
     void serialize(OutputStream&) const final;
 
     CharacteristicType type() const final { return CharacteristicType::PositionPolygon; }
-    bool check(const GW::AgentLiving& agent) const final;
+    std::optional<bool> evaluate(const GW::AgentLiving& agent, CharacteristicContext& context) const final;
     void drawSettings() final;
 
 private:
@@ -43,7 +43,7 @@ public:
     void serialize(OutputStream&) const final;
 
     CharacteristicType type() const final { return CharacteristicType::DistanceToPlayer; }
-    bool check(const GW::AgentLiving& agent) const final;
+    std::optional<bool> evaluate(const GW::AgentLiving& agent, CharacteristicContext& context) const final;
     void drawSettings() final;
 
 private:
@@ -58,7 +58,7 @@ public:
     void serialize(OutputStream&) const final;
 
     CharacteristicType type() const final { return CharacteristicType::DistanceToTarget; }
-    bool check(const GW::AgentLiving& agent) const final;
+    std::optional<bool> evaluate(const GW::AgentLiving& agent, CharacteristicContext& context) const final;
     void drawSettings() final;
 
 private:
@@ -73,7 +73,7 @@ public:
     void serialize(OutputStream&) const final;
 
     CharacteristicType type() const final { return CharacteristicType::DistanceToModelId; }
-    bool check(const GW::AgentLiving& agent) const final;
+    std::optional<bool> evaluate(const GW::AgentLiving& agent, CharacteristicContext& context) const final;
     void drawSettings() final;
 
 private:
@@ -89,7 +89,7 @@ public:
     void serialize(OutputStream&) const final;
 
     CharacteristicType type() const final { return CharacteristicType::Class; }
-    bool check(const GW::AgentLiving& agent) const final;
+    std::optional<bool> evaluate(const GW::AgentLiving& agent, CharacteristicContext& context) const final;
     void drawSettings() final;
 
 private:
@@ -105,7 +105,7 @@ public:
     void serialize(OutputStream&) const final;
 
     CharacteristicType type() const final { return CharacteristicType::Name; }
-    bool check(const GW::AgentLiving& agent) const final;
+    std::optional<bool> evaluate(const GW::AgentLiving& agent, CharacteristicContext& context) const final;
     void drawSettings() final;
 
 private:
@@ -120,7 +120,7 @@ public:
     void serialize(OutputStream&) const final;
 
     CharacteristicType type() const final { return CharacteristicType::HP; }
-    bool check(const GW::AgentLiving& agent) const final;
+    std::optional<bool> evaluate(const GW::AgentLiving& agent, CharacteristicContext& context) const final;
     void drawSettings() final;
 
 private:
@@ -135,7 +135,7 @@ public:
     void serialize(OutputStream&) const final;
 
     CharacteristicType type() const final { return CharacteristicType::HPRegen; }
-    bool check(const GW::AgentLiving& agent) const final;
+    std::optional<bool> evaluate(const GW::AgentLiving& agent, CharacteristicContext& context) const final;
     void drawSettings() final;
 
 private:
@@ -150,7 +150,7 @@ public:
     void serialize(OutputStream&) const final;
 
     CharacteristicType type() const final { return CharacteristicType::Speed; }
-    bool check(const GW::AgentLiving& agent) const final;
+    std::optional<bool> evaluate(const GW::AgentLiving& agent, CharacteristicContext& context) const final;
     void drawSettings() final;
 
 private:
@@ -165,7 +165,7 @@ public:
     void serialize(OutputStream&) const final;
 
     CharacteristicType type() const final { return CharacteristicType::WeaponType; }
-    bool check(const GW::AgentLiving& agent) const final;
+    std::optional<bool> evaluate(const GW::AgentLiving& agent, CharacteristicContext& context) const final;
     void drawSettings() final;
 
 private:
@@ -180,7 +180,7 @@ public:
     void serialize(OutputStream&) const final;
 
     CharacteristicType type() const final { return CharacteristicType::Model; }
-    bool check(const GW::AgentLiving& agent) const final;
+    std::optional<bool> evaluate(const GW::AgentLiving& agent, CharacteristicContext& context) const final;
     void drawSettings() final;
 
 private:
@@ -195,7 +195,7 @@ public:
     void serialize(OutputStream&) const final;
 
     CharacteristicType type() const final { return CharacteristicType::Allegiance; }
-    bool check(const GW::AgentLiving& agent) const final;
+    std::optional<bool> evaluate(const GW::AgentLiving& agent, CharacteristicContext& context) const final;
     void drawSettings() final;
 
 private:
@@ -210,7 +210,7 @@ public:
     void serialize(OutputStream&) const final;
 
     CharacteristicType type() const final { return CharacteristicType::Status; }
-    bool check(const GW::AgentLiving& agent) const final;
+    std::optional<bool> evaluate(const GW::AgentLiving& agent, CharacteristicContext& context) const final;
     void drawSettings() final;
 
 private:
@@ -226,7 +226,7 @@ public:
     void serialize(OutputStream&) const final;
 
     CharacteristicType type() const final { return CharacteristicType::Skill; }
-    bool check(const GW::AgentLiving& agent) const final;
+    std::optional<bool> evaluate(const GW::AgentLiving& agent, CharacteristicContext& context) const final;
     void drawSettings() final;
 
 private:
@@ -241,7 +241,7 @@ public:
     void serialize(OutputStream&) const final;
 
     CharacteristicType type() const final { return CharacteristicType::Bond; }
-    bool check(const GW::AgentLiving& agent) const final;
+    std::optional<bool> evaluate(const GW::AgentLiving& agent, CharacteristicContext& context) const final;
     void drawSettings() final;
 
 private:
@@ -256,7 +256,7 @@ public:
     void serialize(OutputStream&) const final;
 
     CharacteristicType type() const final { return CharacteristicType::AngleToPlayerForward; }
-    bool check(const GW::AgentLiving& agent) const final;
+    std::optional<bool> evaluate(const GW::AgentLiving& agent, CharacteristicContext& context) const final;
     void drawSettings() final;
 
 private:
@@ -271,7 +271,7 @@ public:
     void serialize(OutputStream&) const final;
 
     CharacteristicType type() const final { return CharacteristicType::AngleToCameraForward; }
-    bool check(const GW::AgentLiving& agent) const final;
+    std::optional<bool> evaluate(const GW::AgentLiving& agent, CharacteristicContext& context) const final;
     void drawSettings() final;
 
 private:
@@ -286,7 +286,7 @@ public:
     void serialize(OutputStream&) const final;
 
     CharacteristicType type() const final { return CharacteristicType::IsStoredTarget; }
-    bool check(const GW::AgentLiving& agent) const final;
+    std::optional<bool> evaluate(const GW::AgentLiving& agent, CharacteristicContext& context) const final;
     void drawSettings() final;
 
 private:
@@ -302,7 +302,7 @@ public:
     void serialize(OutputStream&) const final;
 
     CharacteristicType type() const final { return CharacteristicType::Not; }
-    bool check(const GW::AgentLiving& agent) const final;
+    std::optional<bool> evaluate(const GW::AgentLiving& agent, CharacteristicContext& context) const final;
     void drawSettings() final;
 
 private:
@@ -316,7 +316,7 @@ public:
     void serialize(OutputStream&) const final;
 
     CharacteristicType type() const final { return CharacteristicType::Or; }
-    bool check(const GW::AgentLiving& agent) const final;
+    std::optional<bool> evaluate(const GW::AgentLiving& agent, CharacteristicContext& context) const final;
     void drawSettings() final;
 
 private:
@@ -330,7 +330,7 @@ public:
     void serialize(OutputStream&) const final;
 
     CharacteristicType type() const final { return CharacteristicType::And; }
-    bool check(const GW::AgentLiving& agent) const final;
+    std::optional<bool> evaluate(const GW::AgentLiving& agent, CharacteristicContext& context) const final;
     void drawSettings() final;
 
 private:

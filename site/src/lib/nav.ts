@@ -81,7 +81,7 @@ export const navGroups: NavGroup[] = [
       { slug: 'qol_fixes', label: 'Quality of Life Fixes' },
       { slug: 'plugins', label: 'Plugins' },
       { slug: 'tactical_minimap', label: 'DBBox Tactical Minimap' },
-      { slug: 'speedrun_scripting', label: 'DBBox Scripting' },
+      { slug: 'speedrun_scripting', label: 'Speedrun Scripting Tools' },
       { slug: 'dhuum_calculator', label: 'DBBox Dhuum Calculator' },
       { slug: 'pits_souls', label: 'DBBox Pits and Souls' },
       { slug: 'gwrl', label: 'GWRL Updates' },

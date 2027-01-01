@@ -957,7 +957,7 @@ namespace TrackerAdvanced {
         if (!(active && active->task->experience_tracker)) {
             return;
         }
-        experience_.emplace();
+        experience_ = ExperienceInternal{};
         if (game.IsSafeGameState()
             && game.EvaluateCriterion(active->task->experience_tracker->arm_criterion)) {
             ArmExperience(game);

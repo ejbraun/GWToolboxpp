@@ -7,6 +7,7 @@
 #include <Utils/GuiUtils.h>
 
 #include <Modules/ChatCommands.h>
+#include <Modules/ConfigProfiles.h>
 #include <Modules/Resources.h>
 #include <Modules/ToolboxSettings.h>
 #include <Modules/ToolboxTheme.h>
@@ -571,7 +572,7 @@ void SettingsWindow::Draw(IDirect3DDevice9*)
         draw_sections(widgets);
 
         if (ImGui::Button("Save Now", ImVec2(w, 0))) {
-            GWToolbox::SaveSettings();
+            ConfigProfiles::QueueSaveToolboxSettings();
         }
         if (ImGui::IsItemHovered()) {
             ImGui::SetTooltip("Toolbox normally saves settings on exit.\nClick to save to disk now.");

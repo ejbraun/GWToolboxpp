@@ -818,39 +818,50 @@ void ChangeTargetAction::serialize(OutputStream& stream) const
 void ChangeTargetAction::initialAction()
 {
     Action::initialAction();
+    targetSearchStarted.reset();
+    if (!selectTarget(std::chrono::steady_clock::duration::zero())) targetSearchStarted = std::chrono::steady_clock::now();
+}
 
-    const auto player = GW::Agents::GetControlledCharacter();
-    const auto currentTarget = GW::Agents::GetTargetAsAgentLiving();
-    const auto agents = GW::Agents::GetAgentArray();
-    if (!player || !agents) return;
+ActionStatus ChangeTargetAction::isComplete() const
+{
+    if (!targetSearchStarted) return ActionStatus::Complete;
+    if (!selectTarget(std::chrono::steady_clock::now() - *targetSearchStarted)) return ActionStatus::Running;
+    targetSearchStarted.reset();
+    return ActionStatus::Complete;
+}
 
-    if (rotateThroughTargets && recentlyTargetedEnemies.empty() && currentTarget)
-    {
-        recentlyTargetedEnemies.insert(currentTarget->agent_id);
+bool ChangeTargetAction::selectTarget(const std::chrono::steady_clock::duration elapsed) const
+{
+    using namespace std::chrono_literals;
+    CharacteristicContext context;
+    const auto* player = context.player();
+    const auto* currentTarget = context.target();
+    const auto* agents = GW::Agents::GetAgentArray();
+    if (!player || !agents) return elapsed >= 200ms;
+
+    if (rotateThroughTargets) {
+        const auto instance = InstanceInfo::getInstance().getInstanceId();
+        if (rotationInstance != instance) {
+            recentlyTargetedEnemies.clear();
+            rotationInstance = instance;
+        }
+        if (currentTarget) recentlyTargetedEnemies.insert(currentTarget->agent_id);
     }
 
     const GW::AgentLiving* currentBestTarget = nullptr;
-
     const auto isNewBest = [&](const GW::AgentLiving* agent)
     {
-        if(!currentBestTarget)
-            return true;
-        if (preferNonHexed && !agent->GetIsHexed() && currentBestTarget->GetIsHexed())
-            return true;
-        if (preferNonHexed && agent->GetIsHexed() && !currentBestTarget->GetIsHexed())
-            return false;
-
-        if (rotateThroughTargets)
-        {
-            const auto currentBestIsStored = recentlyTargetedEnemies.contains(currentBestTarget->agent_id);
-            const auto currentBestIsCurrentTarget = currentTarget && currentBestTarget->agent_id == currentTarget->agent_id;
-            const auto agentIsStored = recentlyTargetedEnemies.contains(agent->agent_id);
-            const auto agentIsCurrentTarget = currentTarget && agent->agent_id == currentTarget->agent_id;
-
-            if (agentIsStored && !currentBestIsStored) return false;
-            if (agentIsCurrentTarget && !currentBestIsCurrentTarget) return false;
-            if (!agentIsStored && currentBestIsStored) return true;
-            if (!agentIsCurrentTarget && currentBestIsCurrentTarget) return true;
+        if (!currentBestTarget) return true;
+        // Rotate must advance even when the current target is the only unhexed match.
+        if (rotateThroughTargets) {
+            if (currentBestTarget == currentTarget) return true;
+            if (agent == currentTarget) return false;
+            const auto seen = recentlyTargetedEnemies.contains(agent->agent_id);
+            if (seen != recentlyTargetedEnemies.contains(currentBestTarget->agent_id)) return !seen;
+        }
+        if (preferNonHexed) {
+            const auto hexed = agent->GetIsHexed() || agent->GetIsDegenHexed();
+            if (hexed != (currentBestTarget->GetIsHexed() || currentBestTarget->GetIsDegenHexed())) return !hexed;
         }
 
         switch (sorting) {
@@ -877,24 +888,34 @@ void ChangeTargetAction::initialAction()
         }
     };
 
+    bool pending = false;
     const auto testAgent = [&](const GW::Agent* agent)
     {
         if (!agent || !agent->GetIsLivingType()) return;
 
         const auto living = agent->GetAsAgentLiving();
         if (currentTarget && requireSameModelIdAsTarget && living->player_number != currentTarget->player_number) return;
-        if (!std::ranges::all_of(characteristics, [&living](const auto& c){ return !c || c->check(*living);} )) return;
-        if (isNewBest(living)) currentBestTarget = living;
+        const auto match = evaluateAllCharacteristics(characteristics, *living, context);
+        if (match == false || !isNewBest(living) || !GW::Agents::CanTargetAgent(living)) return;
+        if (!match.has_value()) pending = true;
+        else currentBestTarget = living;
     };
 
     for (const auto* agent : *agents)
     {
         testAgent(agent);
-        if (currentBestTarget && sorting == Sorting::AgentId && !rotateThroughTargets) break;
+        if (currentBestTarget && sorting == Sorting::AgentId && !rotateThroughTargets &&
+            (!preferNonHexed || (!currentBestTarget->GetIsHexed() && !currentBestTarget->GetIsDegenHexed()))) break;
     }
 
-    if (!currentBestTarget)
-        return;
+    // An unresolved candidate can still outrank the first match.
+    if (pending && elapsed < 1s) return false;
+    if (!currentBestTarget) {
+        // A spawn or movement trigger can precede the agent's allegiance or position update.
+        return elapsed >= 200ms || std::ranges::none_of(characteristics, [](const auto& c) {
+            return c && (c->type() == CharacteristicType::Allegiance || c->type() == CharacteristicType::DistanceToPlayer);
+        });
+    }
 
     if (rotateThroughTargets)
     {
@@ -906,6 +927,7 @@ void ChangeTargetAction::initialAction()
     }
 
     GW::GameThread::Enqueue([id = currentBestTarget->agent_id] { GW::Agents::ChangeTarget(id); });
+    return true;
 }
 void ChangeTargetAction::drawSettings()
 {
@@ -947,6 +969,8 @@ void ChangeTargetAction::drawSettings()
 
     ImGui::SameLine();
     ImGui::Checkbox("Require same model as target", &requireSameModelIdAsTarget);
+    if (ImGui::IsItemHovered())
+        ImGui::SetTooltip("Only matches the selected target's model ID. Clear this to rotate across different enemy types.");
 
     ImGui::SameLine();
     ImGui::Checkbox("Prefer non-hexed", &preferNonHexed);

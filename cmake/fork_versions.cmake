@@ -5,7 +5,7 @@ if(NOT GWTOOLBOX_FORK_BUILD_ID)
     set(GWTOOLBOX_FORK_BUILD_ID "local")
 endif()
 # Keep the launcher revision aligned with the last component of the displayed version.
-set(GWTOOLBOX_FORK_VERSION 10)
+set(GWTOOLBOX_FORK_VERSION 11)
 set(GWTOOLBOX_PLUGIN_ABI 1)
 set(GWTOOLBOX_FORK_DISPLAY_VERSION "${GWTOOLBOXDLL_VERSION}.${GWTOOLBOX_FORK_VERSION}")
 string(REPLACE "." "," GWTOOLBOX_MODULE_VERSION "${GWTOOLBOX_FORK_DISPLAY_VERSION}.0") # used for Dll module info. See GWToolboxdll/GWToolbox.rc

@@ -9,6 +9,7 @@ namespace GW {
     struct Agent;
     struct HookStatus;
     namespace Internal { struct ModuleInitialization; }
+    namespace UI { enum class UIMessage : uint32_t; }
     namespace Packet::StoC { struct PacketBase; }
 }
 
@@ -37,6 +38,7 @@ namespace GW::Internal::Test {
     bool DispatchStoC(Packet::StoC::PacketBase* packet);
     void DetachStoCHandlers();
 
+    void SetUIMessageHandlerForTest(void (__cdecl* handler)(UI::UIMessage, void*, void*));
     void InitializeUIUnloadTrackingForTest();
     void ShutdownUIUnloadTrackingForTest();
     size_t CountUICallbacksForEntryForTest(HookEntry* entry);

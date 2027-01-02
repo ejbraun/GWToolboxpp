@@ -599,12 +599,12 @@ namespace GW {
 			kMissionStatusRelated,                   // 0x100001c8
 			kUnused_1c2,                             // 0x100001c9
 			kCollapseExpandSkillListSection,         // 0x100001ca
-			kPromptLoadTemplate,                     // 0x100001cb
-			kOpenTemplateManager,                    // 0x100001cc
-			kPromptSaveTemplate,                     // 0x100001cd
-			kOpenTemplate,                           // 0x100001ce, wparam = GW::UI::ChatTemplate*
-			kTemplateRelated_3,                      // 0x100001cf
-			kTemplateRelated_4,                      // 0x100001d0
+			kPromptLoadTemplate,                     // 0x100001ce
+			kOpenTemplateManager,                    // 0x100001cf
+			kPromptSaveTemplate,                     // 0x100001d0
+			kOpenTemplate,                           // 0x100001d1, wparam = GW::UI::ChatTemplate*
+			kTemplateRelated_3,                      // 0x100001d2
+			kTemplateRelated_4,                      // 0x100001d3
 
 			// GWCA Client to Server commands. Only added the ones that are used for hooks, everything else goes straight into GW
 

@@ -94,3 +94,6 @@ Happy New Year!
 - SST's Rotate option now switches targets when another eligible match exists, even with Prefer non-hexed enabled. Clear Require same model as target to rotate across enemy types.
 - Fixed SST checks for party membership, stored targets, buff duration, skill energy costs and skillbar slot 8. Reduced repeated agent scans and fixed missed short-lived trigger conditions.
 - PartyReorder now tries Underworld roles when saved UWSC slots do not match the party. If roles are unclear, the leader can select and arrange players manually. Use /reorder manual to go straight to the preview.
+
+## v12 - 2027-01-01
+- Fixed a crash when opening a skill template from chat or clicking Template Code on a saved build in Load from Template.

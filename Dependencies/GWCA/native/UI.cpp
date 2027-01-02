@@ -12,7 +12,6 @@
 #include <GWCA/Managers/MapMgr.h>
 #include <GWCA/Managers/MemoryMgr.h>
 #include <GWCA/Managers/RenderMgr.h>
-#include <GWCA/Managers/SkillbarMgr.h>
 #include <GWCA/Managers/UIMgr.h>
 #include <GWCA/Utilities/Hooker.h>
 #include <GWCA/Utilities/Scanner.h>
@@ -506,67 +505,20 @@ namespace {
         return nullptr;
     }
 
-    struct NativeOpenSkillTemplatePacket {
-        uint32_t category;
-        uint32_t target;
-        SkillbarMgr::SkillTemplate skill_template;
-    };
-    static_assert(sizeof(NativeOpenSkillTemplatePacket) == 0x94);
-    static_assert(offsetof(NativeOpenSkillTemplatePacket, skill_template) == 0x08);
-
-    bool IsLegacyChatTemplate(const void* wparam)
-    {
-        if (!wparam) return false;
-        const auto* packet = static_cast<const UI::ChatTemplate*>(wparam);
-        const uintptr_t buffer = reinterpret_cast<uintptr_t>(packet->code.m_buffer);
-        return buffer >= 0x10000u && !(buffer & 3u)
-            && packet->code.valid() && packet->code.m_size > 0
-            && packet->code.m_size <= 256;
-    }
-
-    bool TranslateLegacySkillTemplate(const UI::ChatTemplate& legacy,
-        NativeOpenSkillTemplatePacket& native)
-    {
-        // Current Gw.exe only accepts category 0 (skill template) or 1
-        // (equipment template) in the first dword. The inherited GWCA packet
-        // used that dword for agent_id, so only its actively used default
-        // skill-template form can be translated without changing semantics.
-        if (legacy.agent_id != 0 || legacy.type != 0) return false;
-
-        std::string encoded;
-        encoded.reserve(legacy.code.m_size);
-        for (uint32_t index = 0; index < legacy.code.m_size; ++index) {
-            const wchar_t value = legacy.code.m_buffer[index];
-            if (!value) break;
-            if (value > 0x7f) return false;
-            encoded.push_back(static_cast<char>(value));
-        }
-        if (encoded.empty()) return false;
-
-        native = {};
-        return SkillbarMgr::DecodeSkillTemplate(native.skill_template, encoded.c_str());
-    }
-
     bool DispatchOriginalUIMessage(UI::UIMessage message, void* wparam, void* lparam)
     {
         if (!g_send_ui_original) return false;
-        if (message != UI::UIMessage::kOpenTemplate || !IsLegacyChatTemplate(wparam)) {
-            g_send_ui_original(message, wparam, lparam);
-            return true;
-        }
-
-        NativeOpenSkillTemplatePacket native{};
-        if (!TranslateLegacySkillTemplate(*static_cast<UI::ChatTemplate*>(wparam), native))
-            return false;
-        g_send_ui_original(message, &native, lparam);
+        // kOpenTemplate expects the encoded ChatTemplate. A decoded build puts an attribute ID in the name pointer.
+        g_send_ui_original(message, wparam, lparam);
         return true;
     }
 
     void OnOpenTemplate(HookStatus* status, UI::UIMessage, void* wparam, void*)
     {
-        if (!g_open_links || !status || !IsLegacyChatTemplate(wparam)) return;
-        const auto packet = static_cast<UI::ChatTemplate*>(wparam);
-        if (!packet->name) return;
+        if (!g_open_links || !status || !wparam) return;
+        const auto* packet = static_cast<const UI::ChatTemplate*>(wparam);
+        if (!packet->name || reinterpret_cast<uintptr_t>(packet->code.m_buffer) < 0x10000u
+            || !packet->code.valid() || !packet->code.m_size || packet->code.m_size > 256) return;
         if (wcsncmp(packet->name, L"http://", 7) && wcsncmp(packet->name, L"https://", 8)) return;
         status->blocked = true;
         ShellExecuteW(nullptr, L"open", packet->name, nullptr, nullptr, SW_SHOWNORMAL);
@@ -2392,6 +2344,11 @@ namespace GW {
 }
 
 namespace GW::Internal::Test {
+    void SetUIMessageHandlerForTest(SendUIRoutine handler)
+    {
+        g_send_ui_original = handler;
+    }
+
     void InitializeUIUnloadTrackingForTest()
     {
         InitializeUIUnloadTracking();

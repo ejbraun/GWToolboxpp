@@ -436,6 +436,64 @@ namespace {
         GW::UI::RemoveUIMessageCallback(&post);
     }
 
+    void TestTemplateViewer()
+    {
+        using namespace GW;
+        static_assert(sizeof(UI::ChatTemplate) == 0x1c);
+        static_assert(offsetof(UI::ChatTemplate, name) == 0x18);
+        static UI::ChatTemplate* expected;
+        static const wchar_t* expected_code;
+        static unsigned calls;
+        calls = 0;
+        Internal::Test::SetUIMessageHandlerForTest([](UI::UIMessage message, void* packet, void* context) {
+            ++calls;
+            CHECK(message == UI::UIMessage::kOpenTemplate);
+            CHECK(packet == expected);
+            CHECK(expected->code.m_buffer == expected_code);
+            CHECK(expected->name == context);
+        });
+
+        // Chat links and the saved-build preview both use a named, encoded template.
+        wchar_t name[] = L"Example";
+        UI::ChatTemplate packet{};
+        expected = &packet;
+        packet.name = name;
+        HookEntry observer;
+        unsigned observed = 0;
+        UI::RegisterUIMessageCallback(&observer, UI::UIMessage::kOpenTemplate,
+            [&](HookStatus*, UI::UIMessage, void* data, void*) {
+                CHECK(data == &packet);
+                ++observed;
+            });
+        const auto check_template = [&](std::wstring code) {
+            expected_code = code.data();
+            packet.code.m_buffer = code.data();
+            packet.code.m_capacity = packet.code.m_size = static_cast<uint32_t>(code.size() + 1);
+            packet.code.m_param = 0x80;
+            CHECK(UI::SendUIMessage(UI::UIMessage::kOpenTemplate, &packet, name));
+            CHECK(packet.code.m_buffer == code.data() && packet.name == name);
+            packet.code.m_buffer = nullptr;
+            expected_code = nullptr;
+        };
+        check_template(L"OAKkYZYq4Si01kjj3E0Ru42hcJdJ");
+        CHECK(calls == 1 && observed == 1);
+        UI::RemoveUIMessageCallback(&observer);
+        check_template(L"OgoTcZ8kZ6uE5Y86ViuEG8UyxAA");
+        CHECK(calls == 2 && observed == 1);
+
+        UI::ChatTemplate blank{};
+        expected = &blank;
+        CHECK(UI::SendUIMessage(UI::UIMessage::kOpenTemplate, &blank));
+        CHECK(calls == 3);
+        UI::RegisterUIMessageCallback(&observer, UI::UIMessage::kOpenTemplate,
+            [](HookStatus* status, UI::UIMessage, void*, void*) { status->blocked = true; });
+        CHECK(!UI::SendUIMessage(UI::UIMessage::kOpenTemplate, &blank));
+        CHECK(calls == 3);
+        UI::RemoveUIMessageCallback(&observer);
+        Internal::Test::SetUIMessageHandlerForTest(nullptr);
+        expected = nullptr;
+    }
+
     void TestFriendEvents()
     {
         using namespace GW;
@@ -582,6 +640,7 @@ int main()
     TestGameThread();
     TestStoC();
     TestUICallbackOrdering();
+    TestTemplateViewer();
     TestFriendEvents();
     TestEventCallbackRegistry();
     TestMemoryMgrUnloadLifecycle();

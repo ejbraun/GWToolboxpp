@@ -1,40 +1,8 @@
 name: CMake (clang-cl)
 
 on:
-  # push covers dev/master (post-merge validation); pull_request covers PRs
-  # against dev - including from forks - so feature branches only build once
-  # a PR is open instead of on every push. See cmake.yml for the same setup.
-  push:
-    branches:
-      - dev
-      - master
-    paths: &cmake-clang-paths
-      # C/C++ source and headers
-      - '**/*.cpp'
-      - '**/*.c'
-      - '**/*.h'
-      # Win32 resources
-      - '**/*.rc'
-      - '**/*.ico'
-      - '**/*.manifest'
-      - 'Dependencies/GWCA/native/LegacyExports.txt'
-      - 'Dependencies/GWCA/native/*.cmake'
-      - 'Dependencies/GWCA/native/GenerateForwarder.py'
-      # Build system
-      - 'CMakeLists.txt'
-      - 'cmake/*.cmake'
-      - 'CMakePresets.json'
-      - 'CMakeSettings.json'
-      - 'vcpkg.json'
-      - 'vcpkg-configuration.json'
-      - 'vcpkg-overlays/**'
-      # The workflow itself
-      - '.github/workflows/cmake-clang.yml'
-      - '!tests/**'
-  pull_request:
-    branches:
-      - dev
-    paths: *cmake-clang-paths
+  # cmake.yml handles automatic builds on dev and master, PRs against dev, and publishing from master.
+  workflow_dispatch:
 
 concurrency:
   group: cmake-clang-${{ github.ref }}
@@ -127,7 +95,7 @@ jobs:
     - name: Configure CMake
       shell: bash
       working-directory: ${{runner.workspace}}/GWToolboxpp/build-clang
-      run: cmake $GITHUB_WORKSPACE --preset=clang -DCMAKE_BUILD_TYPE=RelWithDebInfo -DGWTOOLBOX_BUILD_EXAMPLE_PLUGIN=OFF
+      run: cmake $GITHUB_WORKSPACE --preset=clang -DCMAKE_BUILD_TYPE=RelWithDebInfo -DCMAKE_CXX_SCAN_FOR_MODULES=OFF -DGWTOOLBOX_BUILD_EXAMPLE_PLUGIN=OFF
       env:
         VCPKG_ROOT: ${{ env.VCPKG_ROOT }}
         VCPKG_BINARY_SOURCES: "clear;files,${{ github.workspace }}/vcpkg-bincache,readwrite"
